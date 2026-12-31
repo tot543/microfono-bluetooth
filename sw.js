@@ -1,5 +1,5 @@
 /* Micrófono BT — service worker (funciona sin conexión tras la primera visita) */
-const CACHE = 'microfono-bt-v4';
+const CACHE = 'microfono-bt-v5';
 
 const ASSETS = [
   './',

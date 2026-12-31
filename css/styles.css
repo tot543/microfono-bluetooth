@@ -447,6 +447,13 @@ p, h1, h2, h3, ul, ol { margin: 0; }
   font-variant-numeric: tabular-nums;
 }
 
+.control-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;

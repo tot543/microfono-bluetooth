@@ -48,6 +48,8 @@
   const SEGMENTS = 20;
   const SETTINGS_KEY = 'microfono-bt-settings-v1';
   const PROGRESS_KEY = 'microfono-bt-progress-v1';
+  const GAIN_MIN = -12;
+  const GAIN_MAX = 12;
   const MEASURE_RUNS = 5;
   const MEASURE_LEAD_S = 0.3;     // margen desde que se programa el barrido hasta que suena
   const MEASURE_WINDOW_S = 0.85;  // escucha tras el barrido: cubre retardo + cola
@@ -196,7 +198,7 @@
       if (state.hotFrames > 90 && now - state.lastFeedbackAt > 9000) {
         state.lastFeedbackAt = now;
         state.hotFrames = 0;
-        showAlert('Posible acople: aleja el iPhone del parlante o baja el refuerzo de voz.', 'warn', 4500);
+        showAlert('Posible acople: aleja el iPhone del parlante o baja el volumen del micrófono.', 'warn', 4500);
       }
     } else if (state.hotFrames > 0) {
       state.hotFrames = Math.max(0, state.hotFrames - 2);
@@ -236,8 +238,8 @@
     const db = settings.gainDb;
     els.gain.value = String(db);
     els.gainVal.textContent = `${db > 0 ? '+' : ''}${db} dB`;
-    const pct = (db / 12) * 100;
-    els.gain.style.setProperty('--fill', `${pct}%`);
+    const pct = ((db - GAIN_MIN) / (GAIN_MAX - GAIN_MIN)) * 100;
+    els.gain.style.setProperty('--fill', `${Math.min(100, Math.max(0, pct))}%`);
     if (state.gainNode && state.ctx && !state.measuring) {
       try {
         state.gainNode.gain.setTargetAtTime(dbToLin(db), state.ctx.currentTime, 0.03);
@@ -1091,7 +1093,7 @@
 
     els.gain.addEventListener('input', () => {
       const value = Number(els.gain.value);
-      settings.gainDb = Number.isFinite(value) ? Math.min(12, Math.max(0, value)) : 4;
+      settings.gainDb = Number.isFinite(value) ? Math.min(GAIN_MAX, Math.max(GAIN_MIN, value)) : 4;
       updateGainUI();
       safeWrite(SETTINGS_KEY, settings);
     });
@@ -1201,7 +1203,7 @@
 
     const savedSettings = safeRead(SETTINGS_KEY, {});
     if (typeof savedSettings.gainDb === 'number' && Number.isFinite(savedSettings.gainDb)) {
-      settings.gainDb = Math.min(12, Math.max(0, Math.round(savedSettings.gainDb)));
+      settings.gainDb = Math.min(GAIN_MAX, Math.max(GAIN_MIN, Math.round(savedSettings.gainDb)));
     }
     if (typeof savedSettings.echoCancellation === 'boolean') {
       settings.echoCancellation = savedSettings.echoCancellation;
