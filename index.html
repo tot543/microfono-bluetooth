@@ -69,6 +69,19 @@
 
       <div class="alert" id="alert" role="alert" hidden></div>
 
+      <section class="card karaoke" aria-labelledby="karaokeTitle">
+        <div class="karaoke-head">
+          <h3 id="karaokeTitle">Karaoke con YouTube</h3>
+          <button class="mini-btn" id="karaokeClose" type="button" hidden>Quitar video</button>
+        </div>
+        <div class="karaoke-stage" id="karaokeStage" hidden></div>
+        <form class="karaoke-form" id="karaokeForm">
+          <input id="karaokeInput" type="text" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Canción o enlace de YouTube" aria-label="Canción o enlace de YouTube" aria-describedby="karaokeNote">
+          <button class="karaoke-go" id="karaokeGo" type="submit">Abrir</button>
+        </form>
+        <p class="control-hint" id="karaokeNote" role="status">Pega el enlace de un karaoke para verlo aquí sin cortar el micrófono, o escribe una canción para buscarla.</p>
+      </section>
+
       <section class="card steps" id="onboarding" aria-labelledby="stepsTitle" hidden>
         <div class="steps-head">
           <h3 id="stepsTitle">Primeros pasos</h3>
@@ -225,5 +238,6 @@
 
   <script src="./js/latency-dsp.js" defer></script>
   <script src="./js/app.js" defer></script>
+  <script src="./js/karaoke.js" defer></script>
 </body>
 </html>

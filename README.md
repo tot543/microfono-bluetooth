@@ -27,6 +27,8 @@ El medidor de nivel va en una rama paralela: no forma parte de la ruta de audio.
 
 - **Enrutado en iOS:** antes de pedir el micrófono se reinicia la sesión de audio (`navigator.audioSession.type = 'auto'`), y después de obtenerlo se pasa a `'play-and-record'`. Al detener se restaura con `'playback'` y `'auto'`. Es el truco conocido para que iOS saque el sonido por el dispositivo externo en lugar del auricular interno.
 - **Anti-eco del parlante:** un `AudioWorklet` toma como referencia lo que la app envía al parlante, aprende cómo vuelve al micrófono (hasta ~0,5 s de retardo) y lo resta antes de reenviarlo. Suma un supresor, un desplazamiento de 5 Hz y una guardia que baja el volumen si detecta acople. Corta las repeticiones en bucle; no elimina el retardo con el que el parlante emite tu voz una vez. Probado solo en simulación (`node tools/test-antifeedback.mjs`), no en un iPhone físico.
+- **Karaoke con YouTube:** pega el enlace de un video y se ve dentro de la app con el reproductor oficial, para no salir (al abrir otra app, iOS corta el micrófono). Si escribes una canción, abre la búsqueda en YouTube para copiar el enlace. Algunos videos no permiten verse fuera de YouTube. La app no puede leer el audio de YouTube, así que el anti-eco no lo usa como referencia.
+- **Reconexión:** al volver de otra app o tras una llamada, intenta recuperar el micrófono; si iOS exige un toque, lo avisa.
 - **Cancelación de eco:** al activarla, iOS usa su ruta de voz (el sonido suele salir por el altavoz/Bluetooth) y reduce acoples; al desactivarla el audio es más natural, pero en iPhone puede salir por el auricular interno. Si tu voz no suena por el parlante, prueba a cambiar esta opción.
 - **Baja latencia (experimental):** quita el `DynamicsCompressorNode` de la ruta (el compresor añade ~6 ms de look-ahead), pide `latency: { ideal: 0 }` a la captura si el navegador lo admite y deja el analizador en paralelo. Es lo único que la app puede recortar de verdad; el retardo del Bluetooth no cambia.
 - **Volumen del micrófono (−12 a +12 dB):** es un control digital de la app; iOS no da a las webs un volumen de entrada del micrófono (el modo «Aislamiento de voz» es solo para llamadas y FaceTime). Atenuar reduce lo que sale por el parlante —y con ello la copia retardada y el riesgo de acople—, pero no cambia el retardo; si después subes el volumen del parlante para compensar, el eco vuelve a oírse igual.
@@ -69,6 +71,7 @@ index.html              Interfaz (español)
 css/styles.css          Estilos (móvil primero, modo oscuro)
 js/app.js               Motor de audio, medidor, ajustes, diagnóstico, medición de retardo y primeros pasos
 js/antifeedback-worklet.js  Anti-eco del parlante (filtro adaptativo, supresor y guardia)
+js/karaoke.js           Reproductor de YouTube incrustado para karaoke
 js/latency-dsp.js       Señal de barrido, correlación cruzada y resumen de la medición (sin dependencias)
 js/latency-worklet.js   AudioWorklet que graba el micrófono con marcas de fotograma del contexto
 sw.js                   Service worker (caché sin conexión)
@@ -89,8 +92,8 @@ node tools/serve.mjs
 powershell -ExecutionPolicy Bypass -File tools/make-icons.ps1
 ```
 
-Para publicar cambios: sube el commit a `main`; GitHub Pages se actualiza solo. Si cambias archivos cacheados, sube la versión de `CACHE` en `sw.js` (ahora `microfono-bt-v6`) y añade los archivos nuevos a `ASSETS` para que los iPhone descarguen la nueva versión.
+Para publicar cambios: sube el commit a `main`; GitHub Pages se actualiza solo. Si cambias archivos cacheados, sube la versión de `CACHE` en `sw.js` (ahora `microfono-bt-v7`) y añade los archivos nuevos a `ASSETS` para que los iPhone descarguen la nueva versión.
 
 ## Privacidad
 
-Todo ocurre en el dispositivo: no hay servidor propio, ni analítica, ni cuentas. El audio no se graba ni se envía a ninguna parte.
+Todo ocurre en el dispositivo: no hay servidor propio, ni analítica, ni cuentas. El audio no se graba ni se envía a ninguna parte. La única excepción es el karaoke: al abrir un video, la app se conecta con YouTube, que aplica su propia política de privacidad.
