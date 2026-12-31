@@ -30,6 +30,10 @@
     routeSub: $('#routeSub'),
     diag: $('#diag'),
     diagData: $('#diagData'),
+    measureBtn: $('#measureBtn'),
+    measureLabel: $('#measureLabel'),
+    measureHelp: $('#measureHelp'),
+    measureResult: $('#measureResult'),
     player: $('#player'),
     onboarding: $('#onboarding'),
     speakerDone: $('#speakerDone'),
@@ -44,6 +48,10 @@
   const SEGMENTS = 20;
   const SETTINGS_KEY = 'microfono-bt-settings-v1';
   const PROGRESS_KEY = 'microfono-bt-progress-v1';
+  const MEASURE_RUNS = 5;
+  const MEASURE_LEAD_S = 0.3;     // margen desde que se programa el barrido hasta que suena
+  const MEASURE_WINDOW_S = 0.85;  // escucha tras el barrido: cubre retardo + cola
+  const MEASURE_AIR_M = 0.3;      // distancia típica iPhone-parlante; se descuenta del total
 
   const settings = { gainDb: 4, echoCancellation: true, lowLatency: false, outputRoute: 'direct' };
   const progress = { speaker: false, mic: false, installed: false };
@@ -72,6 +80,11 @@
     lastFeedbackAt: 0,
     wakeLock: null,
     alertTimer: 0,
+    measuring: false,
+    measureRun: 0,
+    measureTotal: 0,
+    latencyResult: null,
+    devices: null,
   };
 
   const dbToLin = (db) => Math.pow(10, db / 20);
@@ -201,6 +214,7 @@
     els.micBtn.setAttribute('aria-pressed', phase === 'active' ? 'true' : 'false');
     els.micBtn.setAttribute('aria-label', phase === 'active' ? 'Apagar micrófono' : 'Encender micrófono');
     els.toneBtn.disabled = phase !== 'idle' || state.toning;
+    updateMeasureUI();
 
     if (phase === 'active') {
       els.statusText.textContent = 'En vivo';
@@ -224,7 +238,7 @@
     els.gainVal.textContent = `${db > 0 ? '+' : ''}${db} dB`;
     const pct = (db / 12) * 100;
     els.gain.style.setProperty('--fill', `${pct}%`);
-    if (state.gainNode && state.ctx) {
+    if (state.gainNode && state.ctx && !state.measuring) {
       try {
         state.gainNode.gain.setTargetAtTime(dbToLin(db), state.ctx.currentTime, 0.03);
       } catch (_) { /* contexto cerrado */ }
@@ -301,8 +315,9 @@
       try { s = track.getSettings ? track.getSettings() : {}; } catch (_) { /* nada */ }
       const sr = s.sampleRate ? `${Math.round(s.sampleRate)} Hz` : 'frecuencia no informada';
       const ch = s.channelCount ? ` · ${s.channelCount} canal(es)` : '';
+      const label = track.label ? ` · «${track.label}»` : '';
       lines.push('');
-      lines.push(`Captura: ${sr}${ch}`);
+      lines.push(`Captura: ${sr}${ch}${label}`);
       lines.push(`  Cancelación de eco: ${describeBool(s.echoCancellation)}`);
       lines.push(`  Supresión de ruido: ${describeBool(s.noiseSuppression)}`);
       lines.push(`  Ganancia automática: ${describeBool(s.autoGainControl)}`);
@@ -320,9 +335,323 @@
       lines.push('Contexto de audio: sin iniciar. Enciende el micrófono para leer los ajustes reales.');
     }
 
+    if (state.devices) {
+      const inputs = state.devices.inputs || [];
+      const outputs = state.devices.outputs || [];
+      lines.push('');
+      lines.push(`Entradas que ve el navegador: ${inputs.length ? inputs.join(', ') : 'sin etiqueta'}`);
+      lines.push(`Salidas que ve el navegador: ${outputs.length ? outputs.join(', ') : 'sin etiqueta'}`);
+    }
+
+    if (state.measuring) {
+      lines.push('');
+      lines.push(`Midiendo retardo real… barrido ${state.measureRun}/${state.measureTotal}`);
+    } else if (state.latencyResult) {
+      const r = state.latencyResult;
+      lines.push('');
+      if (r.ok) {
+        lines.push(`Retardo real medido (ida y vuelta): ${Math.round(r.ms)} ms`);
+        lines.push(`  Mediana de ${r.accepted} de ${r.total} barridos · dispersión ±${Math.round(r.spread)} ms · aire descontado ~${(2.915 * MEASURE_AIR_M).toFixed(1)} ms (${Math.round(MEASURE_AIR_M * 100)} cm)`);
+        lines.push(`  Valoración: ${r.title}. ${r.advice}`);
+      } else {
+        lines.push(`Retardo real medido: sin detección fiable (${r.accepted || 0} de ${r.total || MEASURE_RUNS} barridos válidos)`);
+        if (r.advice) lines.push(`  ${r.advice}`);
+      }
+    }
+
     lines.push('');
-    lines.push('Nota: son datos del navegador; el retardo del Bluetooth (unos 100–300 ms) no se puede medir desde la web.');
+    lines.push('Nota: el retardo del Bluetooth no lo informa el navegador; solo se conoce midiendo el eco con «Medir retardo real». Los datos de captura y contexto son los que declara el navegador.');
     els.diagData.textContent = lines.join('\n');
+  }
+
+  /* ============================================================
+     Medición acústica del retardo real
+     ============================================================ */
+  async function refreshDevices() {
+    try {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') return;
+      const list = await navigator.mediaDevices.enumerateDevices();
+      if (!Array.isArray(list)) return;
+      state.devices = {
+        inputs: list.filter((d) => d.kind === 'audioinput' && d.label).map((d) => d.label),
+        outputs: list.filter((d) => d.kind === 'audiooutput' && d.label).map((d) => d.label),
+      };
+      updateDiag();
+    } catch (_) { /* el navegador no lo permite */ }
+  }
+
+  function renderMeasureResult() {
+    if (!els.measureResult) return;
+    const r = state.latencyResult;
+    if (!r) {
+      els.measureResult.hidden = true;
+      els.measureResult.textContent = '';
+      return;
+    }
+    els.measureResult.hidden = false;
+    els.measureResult.dataset.tone = r.ok ? 'ok' : 'warn';
+    els.measureResult.textContent = r.text || '';
+  }
+
+  function updateMeasureUI() {
+    if (!els.measureBtn) return;
+    const supported = typeof window.AudioWorkletNode === 'function';
+    els.measureBtn.disabled = !state.active || state.measuring || !supported;
+    if (els.measureLabel) {
+      els.measureLabel.textContent = state.measuring
+        ? `Midiendo retardo… (${state.measureRun}/${state.measureTotal})`
+        : 'Medir retardo real (eco)';
+    }
+    if (!els.measureHelp) return;
+    if (!supported) {
+      els.measureHelp.textContent = 'Este navegador no permite medir el retardo real (falta AudioWorklet).';
+    } else if (state.measuring) {
+      els.measureHelp.textContent = 'No cambies de ruta ni de ajustes mientras dura la prueba. Mantén el iPhone y el parlante donde los uses.';
+    } else if (state.active) {
+      els.measureHelp.textContent = 'Mantén el iPhone y el parlante en su sitio y pulsa: sonará un barrido corto 5 veces (~7 s) y la app medirá cuánto tarda en volver por el micrófono.';
+    } else {
+      els.measureHelp.textContent = 'Enciende el micrófono y vuelve a pulsar para medir el retardo real: la app hace sonar un barrido corto y mide cuánto tarda en volver por el micrófono.';
+    }
+  }
+
+  function waitForContextTime(ctx, target, token) {
+    return new Promise((resolve, reject) => {
+      const wallStart = performance.now();
+      const check = () => {
+        if (token !== state.token || state.ctx !== ctx || ctx.state === 'closed') {
+          reject(new Error('medición cancelada'));
+          return;
+        }
+        if (ctx.currentTime >= target) { resolve(); return; }
+        if (performance.now() - wallStart > 8000) {
+          reject(new Error('el audio no avanzó'));
+          return;
+        }
+        setTimeout(check, 25);
+      };
+      check();
+    });
+  }
+
+  // Junta los bloques del grabador en una sola señal continua y anota el
+  // fotograma del contexto en el que empieza.
+  function assembleRecording(chunks) {
+    const valid = (chunks || []).filter((c) => c && c.samples && c.length > 0 && Number.isFinite(c.frame));
+    if (!valid.length) return null;
+    valid.sort((a, b) => a.frame - b.frame);
+    const firstFrame = valid[0].frame;
+    const last = valid[valid.length - 1];
+    const total = last.frame + last.length - firstFrame;
+    if (total <= 0 || total > 48000 * 10) return null;
+    const samples = new Float32Array(total);
+    for (const c of valid) {
+      const offset = c.frame - firstFrame;
+      if (offset < 0 || offset + c.length > total) continue;
+      samples.set(c.samples.subarray(0, c.length), offset);
+    }
+    return { samples, firstFrame };
+  }
+
+  function measureFailure(advice, accepted, total) {
+    return {
+      ok: false,
+      accepted: accepted || 0,
+      total: total || 0,
+      advice,
+      text: `No se detectó el eco del barrido (${accepted || 0} de ${total || MEASURE_RUNS} intentos). ${advice}`,
+    };
+  }
+
+  async function measureLatency() {
+    const Lat = window.MicBTLatency;
+    if (state.measuring || !state.active || !state.ctx || !state.stream || !Lat) return;
+    const ctx = state.ctx;
+    if (typeof window.AudioWorkletNode !== 'function' || !ctx.audioWorklet) {
+      showAlert('Este navegador no permite medir el retardo real (falta AudioWorklet).', 'warn', 4500);
+      return;
+    }
+    const track = state.stream.getAudioTracks()[0];
+    if (!track || track.readyState === 'ended') return;
+
+    const token = state.token;
+    const sr = ctx.sampleRate;
+    const chirp = Lat.generateChirp(sr);
+    const buffer = ctx.createBuffer(1, chirp.length, sr);
+    buffer.getChannelData(0).set(chirp);
+
+    hideAlert();
+    state.measuring = true;
+    state.measureRun = 0;
+    state.measureTotal = MEASURE_RUNS;
+    state.latencyResult = null;
+    renderMeasureResult();
+    updateMeasureUI();
+    updateDiag();
+
+    let node = null;
+    let sink = null;
+    let currentRun = null;
+    const runs = [];
+
+    try {
+      if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) { /* nada */ } }
+      await ctx.audioWorklet.addModule('./js/latency-worklet.js');
+      if (token !== state.token || state.ctx !== ctx) throw new Error('medición cancelada');
+
+      // Rama de escucha: la señal del micrófono entra en el grabador y este
+      // desemboca en una ganancia a cero (silencio, sin realimentar).
+      node = new AudioWorkletNode(ctx, 'latency-recorder', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 1,
+        channelCountMode: 'explicit',
+      });
+      sink = ctx.createGain();
+      sink.gain.value = 0;
+      state.source.connect(node);
+      node.connect(sink);
+      sink.connect(ctx.destination);
+
+      node.port.onmessage = (event) => {
+        const msg = event.data || {};
+        if (!currentRun) return;
+        if (msg.type === 'chunk') {
+          currentRun.chunks.push(msg);
+        } else if (msg.type === 'stopped') {
+          const finished = currentRun;
+          currentRun = null;
+          if (finished.onStopped) finished.onStopped();
+        }
+      };
+
+      // Silencia la voz en vivo durante la prueba: el barrido no debe
+      // reenviarse al parlante ni mezclarse con el que vuelve.
+      if (state.gainNode) {
+        try {
+          const now = ctx.currentTime;
+          state.gainNode.gain.cancelScheduledValues(now);
+          state.gainNode.gain.setTargetAtTime(0, now, 0.005);
+        } catch (_) { /* nada */ }
+      }
+
+      const outDest = (settings.outputRoute === 'media' && state.streamDest)
+        ? state.streamDest
+        : ctx.destination;
+
+      for (let i = 0; i < MEASURE_RUNS; i++) {
+        if (token !== state.token || state.ctx !== ctx || ctx.state === 'closed') {
+          throw new Error('medición cancelada');
+        }
+        state.measureRun = i + 1;
+        updateMeasureUI();
+        updateDiag();
+
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        const tone = ctx.createGain();
+        tone.gain.value = 0.45;
+        src.connect(tone);
+        tone.connect(outDest);
+
+        // Inicio alineado a un bloque de 128 muestras del contexto: así el
+        // fotograma programado coincide exactamente con el que suena.
+        const startTime = Math.ceil(((ctx.currentTime + MEASURE_LEAD_S) * sr) / 128) * 128 / sr;
+        const startFrame = Math.round(startTime * sr);
+
+        const run = { chunks: [], onStopped: null };
+        const stopped = new Promise((resolve) => { run.onStopped = resolve; });
+        currentRun = run;
+        node.port.postMessage({ type: 'start' });
+        src.start(startTime);
+
+        try {
+          await waitForContextTime(ctx, startTime + MEASURE_WINDOW_S, token);
+        } finally {
+          try { src.stop(); } catch (_) { /* ya terminó */ }
+          try { src.disconnect(); } catch (_) { /* nada */ }
+          try { tone.disconnect(); } catch (_) { /* nada */ }
+        }
+
+        node.port.postMessage({ type: 'stop' });
+        let stopTimer = 0;
+        await Promise.race([
+          stopped,
+          new Promise((_, reject) => { stopTimer = setTimeout(() => reject(new Error('sin respuesta del grabador')), 2500); }),
+        ]);
+        clearTimeout(stopTimer);
+
+        const recording = assembleRecording(run.chunks);
+        if (!recording) {
+          runs.push({ lagMs: -1, confidence: 0, peakRatio: 0 });
+        } else {
+          const found = Lat.measureLag(recording.samples, chirp, sr);
+          let lagMs = -1;
+          if (found.lagSamples >= 0) {
+            lagMs = Math.max(0, ((recording.firstFrame + found.lagSamples - startFrame) / sr) * 1000);
+          }
+          runs.push({ lagMs, confidence: found.confidence, peakRatio: found.peakRatio });
+        }
+
+        if (i < MEASURE_RUNS - 1) {
+          await waitForContextTime(ctx, ctx.currentTime + 0.12, token);
+        }
+      }
+
+      const summary = Lat.summariseRuns(runs, { minConfidence: 0.35, minPeakRatio: 1.3, minAccepted: 2 });
+      if (summary.ok) {
+        const airMs = Lat.airTimeMs(MEASURE_AIR_M);
+        const ms = Math.max(0, summary.medianMs - airMs);
+        const cls = Lat.classifyLatency(ms);
+        const rounded = Math.round(ms);
+        state.latencyResult = {
+          ok: true,
+          ms,
+          accepted: summary.accepted,
+          total: summary.total,
+          spread: summary.spreadMs,
+          title: cls.title,
+          advice: cls.advice,
+          text: `≈ ${rounded} ms de retardo real (mediana de ${summary.accepted} de ${summary.total} barridos, dispersión ±${Math.round(summary.spreadMs)} ms). ${cls.advice}`,
+        };
+      } else {
+        state.latencyResult = measureFailure(
+          'Acerca el iPhone al parlante, sube un poco el volumen del parlante o desactiva «Cancelación de eco» y vuelve a medir.',
+          summary.accepted,
+          summary.total
+        );
+      }
+    } catch (err) {
+      if (token === state.token && state.ctx === ctx) {
+        const message = err && err.message ? err.message : 'error de audio';
+        const cancelled = /cancelada/.test(message);
+        const total = runs.length || MEASURE_RUNS;
+        state.latencyResult = cancelled
+          ? { ok: false, accepted: 0, total, advice: '', text: 'Medición cancelada.' }
+          : measureFailure(`No se pudo completar la medición (${message}). Inténtalo otra vez.`, 0, total);
+      }
+    } finally {
+      state.measuring = false;
+      state.measureRun = 0;
+      state.measureTotal = 0;
+      if (node) {
+        try { node.port.onmessage = null; } catch (_) { /* nada */ }
+        try { if (state.source) state.source.disconnect(node); } catch (_) { /* nada */ }
+        try { node.disconnect(); } catch (_) { /* nada */ }
+      }
+      if (sink) { try { sink.disconnect(); } catch (_) { /* nada */ } }
+      if (token === state.token && state.ctx === ctx && state.gainNode) {
+        // Devuelve la voz en vivo a su volumen actual.
+        try {
+          const now = ctx.currentTime;
+          state.gainNode.gain.cancelScheduledValues(now);
+          state.gainNode.gain.setTargetAtTime(dbToLin(settings.gainDb), now, 0.02);
+        } catch (_) { /* nada */ }
+      }
+      renderMeasureResult();
+      updateMeasureUI();
+      updateDiag();
+    }
   }
 
   /* ============================================================
@@ -574,6 +903,7 @@
       setPhase('active');
       requestWakeLock();
       markProgress('mic', true);
+      refreshDevices();
       state.raf = requestAnimationFrame(tick);
     } catch (err) {
       if (token !== state.token) return;
@@ -770,6 +1100,8 @@
       settings.echoCancellation = !settings.echoCancellation;
       safeWrite(SETTINGS_KEY, settings);
       updateEchoUI();
+      state.latencyResult = null;
+      renderMeasureResult();
       if (state.active || state.starting) {
         // El enrutado de iOS cambia con esta opción: reiniciamos la captura.
         await restart();
@@ -781,6 +1113,8 @@
         settings.lowLatency = !settings.lowLatency;
         safeWrite(SETTINGS_KEY, settings);
         updateLowLatencyUI();
+        state.latencyResult = null;
+        renderMeasureResult();
         if (state.active || state.starting) {
           // Cambia la cadena de audio (con o sin limitador): reiniciamos.
           await restart();
@@ -795,6 +1129,8 @@
         settings.outputRoute = els.routeSelect.value === 'media' ? 'media' : 'direct';
         safeWrite(SETTINGS_KEY, settings);
         updateRouteUI();
+        state.latencyResult = null;
+        renderMeasureResult();
         if (state.active || state.starting) {
           // Cambia el destino de la salida: reiniciamos.
           await restart();
@@ -806,8 +1142,15 @@
 
     if (els.diag) {
       els.diag.addEventListener('toggle', () => {
-        if (els.diag.open) updateDiag();
+        if (els.diag.open) {
+          updateDiag();
+          refreshDevices();
+        }
       });
+    }
+
+    if (els.measureBtn) {
+      els.measureBtn.addEventListener('click', measureLatency);
     }
 
     els.toneBtn.addEventListener('click', playTone);

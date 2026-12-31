@@ -1,11 +1,13 @@
 /* Micrófono BT — service worker (funciona sin conexión tras la primera visita) */
-const CACHE = 'microfono-bt-v3';
+const CACHE = 'microfono-bt-v4';
 
 const ASSETS = [
   './',
   './index.html',
   './css/styles.css',
   './js/app.js',
+  './js/latency-dsp.js',
+  './js/latency-worklet.js',
   './manifest.webmanifest',
   './icons/icon-180.png',
   './icons/icon-192.png',

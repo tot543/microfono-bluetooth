@@ -177,8 +177,19 @@
       <details class="card diag" id="diag">
         <summary>Diagnóstico y latencia</summary>
         <div class="diag-body">
-          <p class="diag-note">Lo que el navegador informa de verdad sobre la captura y la salida. No incluye el retardo del Bluetooth.</p>
+          <p class="diag-note">Lo que el navegador informa de verdad sobre la captura y la salida. El retardo del Bluetooth solo se conoce midiendo el eco del barrido (botón de abajo).</p>
           <pre class="diag-pre" id="diagData" aria-live="polite">Abre el diagnóstico para ver los datos.</pre>
+
+          <div class="measure">
+            <button id="measureBtn" class="ghost-btn" type="button" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12h2.2l2-5 3 10 2.6-7 1.7 4H21"/>
+              </svg>
+              <span id="measureLabel">Medir retardo real (eco)</span>
+            </button>
+            <p class="measure-help" id="measureHelp">Enciende el micrófono y vuelve a pulsar para medir el retardo real.</p>
+            <p class="measure-result" id="measureResult" role="status" aria-live="polite" hidden></p>
+          </div>
         </div>
       </details>
 
@@ -189,6 +200,7 @@
           <li><b>Aleja el iPhone del parlante</b> para evitar el acople (ese chillido).</li>
           <li><b>Sube el volumen poco a poco</b>: el Bluetooth añade unos 0,2 s de retraso; el modo «Baja latencia» recorta lo que depende de la app.</li>
           <li><b>¿No sale por el parlante?</b> Cambia «Ruta de salida» a «Multimedia» y prueba otra vez.</li>
+          <li><b>¿Mucho eco?</b> Con el micrófono encendido, abre «Diagnóstico y latencia» y pulsa «Medir retardo real» para saber cuánto retardo tiene tu parlante.</li>
         </ul>
       </section>
     </main>
@@ -200,6 +212,7 @@
 
   <audio id="player" playsinline aria-hidden="true" hidden></audio>
 
+  <script src="./js/latency-dsp.js" defer></script>
   <script src="./js/app.js" defer></script>
 </body>
 </html>
