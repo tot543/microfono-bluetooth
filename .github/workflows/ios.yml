@@ -11,13 +11,17 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Probar el anti-eco
+        run: |
+          swiftc -swift-version 5 -parse-as-library -Ounchecked ios/AntiEcho.swift ios/prueba.swift -o prueba
+          ./prueba
       - name: Compilar
         run: |
           set -euo pipefail
           APP=Payload/MicrofonoBT.app
           mkdir -p "$APP"
-          xcrun -sdk iphoneos swiftc -swift-version 5 -parse-as-library -O \
-            -target arm64-apple-ios16.0 ios/MicrofonoBT.swift -o "$APP/MicrofonoBT"
+          xcrun -sdk iphoneos swiftc -swift-version 5 -parse-as-library -Ounchecked -enforce-exclusivity=unchecked \
+            -target arm64-apple-ios16.0 ios/MicrofonoBT.swift ios/AntiEcho.swift -o "$APP/MicrofonoBT"
           cp ios/Info.plist "$APP/Info.plist"
           sips -z 120 120 icons/icon-512.png --out "$APP/Icon@2x.png"
           sips -z 180 180 icons/icon-512.png --out "$APP/Icon@3x.png"
