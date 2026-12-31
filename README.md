@@ -27,6 +27,7 @@ El medidor de nivel va en una rama paralela: no forma parte de la ruta de audio.
 
 - **Enrutado en iOS:** antes de pedir el micrófono se reinicia la sesión de audio (`navigator.audioSession.type = 'auto'`), y después de obtenerlo se pasa a `'play-and-record'`. Al detener se restaura con `'playback'` y `'auto'`. Es el truco conocido para que iOS saque el sonido por el dispositivo externo en lugar del auricular interno.
 - **Anti-eco del parlante:** un `AudioWorklet` toma como referencia lo que la app envía al parlante, aprende cómo vuelve al micrófono (hasta ~0,5 s de retardo) y lo resta antes de reenviarlo. Suma un supresor, un desplazamiento de 5 Hz y una guardia que baja el volumen si detecta acople. Corta las repeticiones en bucle; no elimina el retardo con el que el parlante emite tu voz una vez. Probado solo en simulación (`node tools/test-antifeedback.mjs`), no en un iPhone físico.
+- **Modo canto:** al encender emite un «shhh» de 2 s para medir la respuesta parlante → sala → micrófono y poder restarla sin alterar la afinación. Después aclara la voz (menos caja, más presencia y agudos), empareja el volumen y silencia el micrófono en las pausas. No añade reverberación. Conviene calibrar con la música en pausa y repetirlo (apagar y encender) si el parlante cambia de sitio. Probado en simulación, no en un iPhone físico.
 - **Karaoke con YouTube:** pega el enlace de un video y se ve dentro de la app con el reproductor oficial, para no salir (al abrir otra app, iOS corta el micrófono). Si escribes una canción, abre la búsqueda en YouTube para copiar el enlace. Algunos videos no permiten verse fuera de YouTube. La app no puede leer el audio de YouTube, así que el anti-eco no lo usa como referencia.
 - **Reconexión:** al volver de otra app o tras una llamada, intenta recuperar el micrófono; si iOS exige un toque, lo avisa.
 - **Cancelación de eco:** al activarla, iOS usa su ruta de voz (el sonido suele salir por el altavoz/Bluetooth) y reduce acoples; al desactivarla el audio es más natural, pero en iPhone puede salir por el auricular interno. Si tu voz no suena por el parlante, prueba a cambiar esta opción.
@@ -92,7 +93,7 @@ node tools/serve.mjs
 powershell -ExecutionPolicy Bypass -File tools/make-icons.ps1
 ```
 
-Para publicar cambios: sube el commit a `main`; GitHub Pages se actualiza solo. Si cambias archivos cacheados, sube la versión de `CACHE` en `sw.js` (ahora `microfono-bt-v7`) y añade los archivos nuevos a `ASSETS` para que los iPhone descarguen la nueva versión.
+Para publicar cambios: sube el commit a `main`; GitHub Pages se actualiza solo. Si cambias archivos cacheados, sube la versión de `CACHE` en `sw.js` (ahora `microfono-bt-v8`) y añade los archivos nuevos a `ASSETS` para que los iPhone descarguen la nueva versión.
 
 ## Privacidad
 
