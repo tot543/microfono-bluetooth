@@ -239,6 +239,8 @@
   }
 
   function updateLowLatencyUI() {
+    // Los elementos pueden faltar si el HTML antiguo viene de la caché del service worker.
+    if (!els.lowLatencyToggle || !els.lowLatencySub) return;
     els.lowLatencyToggle.setAttribute('aria-checked', String(settings.lowLatency));
     els.lowLatencySub.textContent = settings.lowLatency
       ? 'Experimental: quita el limitador y pide el mínimo retardo posible.'
@@ -246,6 +248,7 @@
   }
 
   function updateRouteUI() {
+    if (!els.routeSelect || !els.routeSub) return;
     els.routeSelect.value = settings.outputRoute;
     els.routeSub.textContent = settings.outputRoute === 'media'
       ? 'Multimedia: envía el audio como reproducción; pruébala si la ruta directa no suena por el parlante (puede añadir retardo).'
@@ -541,6 +544,9 @@
         : new Uint8Array(analyser.fftSize);
 
       if (streamDest) {
+        if (!els.player) {
+          throw new Error('este navegador no permite la ruta multimedia; cambia la ruta a «Directa» e inténtalo de nuevo');
+        }
         els.player.srcObject = streamDest.stream;
         try {
           await els.player.play();
@@ -628,7 +634,7 @@
       master.gain.setValueAtTime(0.3, t0 + 0.95);
       master.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.18);
 
-      if (settings.outputRoute === 'media') {
+      if (settings.outputRoute === 'media' && els.player) {
         // El tono de prueba sale por la misma ruta multimedia que usará el micrófono.
         toneDest = ctx.createMediaStreamDestination();
         master.connect(toneDest);
@@ -770,29 +776,33 @@
       }
     });
 
-    els.lowLatencyToggle.addEventListener('click', async () => {
-      settings.lowLatency = !settings.lowLatency;
-      safeWrite(SETTINGS_KEY, settings);
-      updateLowLatencyUI();
-      if (state.active || state.starting) {
-        // Cambia la cadena de audio (con o sin limitador): reiniciamos.
-        await restart();
-      } else {
-        updateDiag();
-      }
-    });
+    if (els.lowLatencyToggle) {
+      els.lowLatencyToggle.addEventListener('click', async () => {
+        settings.lowLatency = !settings.lowLatency;
+        safeWrite(SETTINGS_KEY, settings);
+        updateLowLatencyUI();
+        if (state.active || state.starting) {
+          // Cambia la cadena de audio (con o sin limitador): reiniciamos.
+          await restart();
+        } else {
+          updateDiag();
+        }
+      });
+    }
 
-    els.routeSelect.addEventListener('change', async () => {
-      settings.outputRoute = els.routeSelect.value === 'media' ? 'media' : 'direct';
-      safeWrite(SETTINGS_KEY, settings);
-      updateRouteUI();
-      if (state.active || state.starting) {
-        // Cambia el destino de la salida: reiniciamos.
-        await restart();
-      } else {
-        updateDiag();
-      }
-    });
+    if (els.routeSelect) {
+      els.routeSelect.addEventListener('change', async () => {
+        settings.outputRoute = els.routeSelect.value === 'media' ? 'media' : 'direct';
+        safeWrite(SETTINGS_KEY, settings);
+        updateRouteUI();
+        if (state.active || state.starting) {
+          // Cambia el destino de la salida: reiniciamos.
+          await restart();
+        } else {
+          updateDiag();
+        }
+      });
+    }
 
     if (els.diag) {
       els.diag.addEventListener('toggle', () => {
