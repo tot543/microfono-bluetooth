@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Micrófono BT — Tu iPhone como micrófono</title>
+  <meta name="description" content="Convierte tu iPhone en un micrófono en vivo que suena por tu parlante Bluetooth.">
+  <meta name="theme-color" content="#070b16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Micrófono BT">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body>
+  <div class="app" id="app" data-state="idle">
+
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="2.5" width="6" height="11.5" rx="3" fill="currentColor" stroke="none"/>
+            <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/>
+            <path d="M12 18v2.6"/>
+            <path d="M8.8 20.8h6.4"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Micrófono BT</h1>
+          <p>Tu iPhone como micrófono inalámbrico</p>
+        </div>
+      </div>
+      <div class="status-pill" id="statusPill" data-state="idle" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="statusText">Listo</span>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="hero card" aria-labelledby="heroTitle">
+        <div class="mic-wrap">
+          <div class="rings" aria-hidden="true"><span></span><span></span><span></span></div>
+          <button id="micBtn" class="mic-btn" type="button" aria-pressed="false" aria-label="Encender micrófono">
+            <svg class="icon-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="8.6" y="2.2" width="6.8" height="12.2" rx="3.4" fill="currentColor" stroke="none"/>
+              <path d="M5.2 11.6a6.8 6.8 0 0 0 13.6 0"/>
+              <path d="M12 18.4v2.8"/>
+              <path d="M8.4 21.4h7.2"/>
+            </svg>
+            <svg class="icon-stop" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6.2" y="6.2" width="11.6" height="11.6" rx="3.2"/>
+            </svg>
+          </button>
+        </div>
+
+        <h2 class="hero-title" id="heroTitle">Toca para hablar</h2>
+        <p class="hero-sub" id="heroSub">Tu voz saldrá por el parlante Bluetooth conectado.</p>
+
+        <div class="meter" id="meter" aria-hidden="true"></div>
+        <div class="meter-labels">
+          <span>Nivel de salida</span>
+          <span id="meterDb">—</span>
+        </div>
+      </section>
+
+      <div class="alert" id="alert" role="alert" hidden></div>
+
+      <section class="card steps" id="onboarding" aria-labelledby="stepsTitle" hidden>
+        <div class="steps-head">
+          <h3 id="stepsTitle">Primeros pasos</h3>
+          <div class="steps-progress" aria-hidden="true"><i></i><i></i><i></i></div>
+          <button class="skip-btn" id="skipOnboarding" type="button">Omitir</button>
+        </div>
+
+        <div class="step" data-step="speaker">
+          <span class="num" aria-hidden="true">1</span>
+          <div class="step-body">
+            <b>Conecta tu parlante Bluetooth</b>
+            <p>Ajustes → Bluetooth → toca tu parlante hasta que diga «Conectado».</p>
+            <button class="mini-btn" id="speakerDone" type="button">Ya está conectado</button>
+          </div>
+        </div>
+
+        <div class="step" data-step="mic">
+          <span class="num" aria-hidden="true">2</span>
+          <div class="step-body">
+            <b>Enciende el micrófono</b>
+            <p>Pulsa el botón grande, permite el acceso al micrófono y habla.</p>
+          </div>
+        </div>
+
+        <div class="step" data-step="install">
+          <span class="num" aria-hidden="true">3</span>
+          <div class="step-body">
+            <b>Instálala como app</b>
+            <p>Añádela a tu pantalla de inicio para abrirla a pantalla completa, sin barra de Safari.</p>
+            <button class="mini-btn" id="installHelpBtn" type="button">Cómo instalarla</button>
+          </div>
+        </div>
+
+        <div class="install-box" id="installHelp" hidden>
+          <ol class="install-steps">
+            <li>
+              <span class="n" aria-hidden="true">1</span>
+              <span>Toca <b>Compartir</b> <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 11v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> en la barra de Safari.</span>
+            </li>
+            <li>
+              <span class="n" aria-hidden="true">2</span>
+              <span>Desliza y elige <b>«Añadir a pantalla de inicio»</b>.</span>
+            </li>
+            <li>
+              <span class="n" aria-hidden="true">3</span>
+              <span>Toca <b>«Añadir»</b>: se abrirá como una app.</span>
+            </li>
+          </ol>
+          <button class="mini-btn" id="installDone" type="button">Ya la instalé</button>
+          <p class="install-note">¿No ves Compartir? Asegúrate de abrir esta página en Safari.</p>
+        </div>
+      </section>
+
+      <section class="card controls" aria-label="Controles de audio">
+        <div class="control-row">
+          <div class="control-head">
+            <label for="gain">Refuerzo de voz</label>
+            <output id="gainVal" for="gain">+4 dB</output>
+          </div>
+          <input id="gain" type="range" min="0" max="12" step="1" value="4" autocomplete="off">
+        </div>
+
+        <div class="switch-row">
+          <div class="switch-copy">
+            <p class="switch-title" id="echoTitle">Cancelación de eco</p>
+            <p class="switch-sub" id="echoSub">Mantiene el sonido en el parlante y reduce acoples.</p>
+          </div>
+          <button id="echoToggle" class="switch" type="button" role="switch" aria-checked="true" aria-labelledby="echoTitle">
+            <span class="knob" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <button id="toneBtn" class="ghost-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 9.5v5h3.4L12 18.6V5.4L7.4 9.5H4z"/>
+            <path d="M15.6 9.2a4.2 4.2 0 0 1 0 5.6"/>
+            <path d="M18.2 6.6a7.8 7.8 0 0 1 0 10.8"/>
+          </svg>
+          <span id="toneLabel">Probar salida de audio</span>
+        </button>
+      </section>
+
+      <section class="card tips" aria-labelledby="tipsTitle">
+        <h3 id="tipsTitle">Para que suene bien</h3>
+        <ul>
+          <li><b>Empareja primero</b> tu parlante en Ajustes → Bluetooth.</li>
+          <li><b>Aleja el iPhone del parlante</b> para evitar el acople (ese chillido).</li>
+          <li><b>Sube el volumen poco a poco</b>: el Bluetooth añade unos 0,2 s de retraso.</li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="foot">
+      En iPhone: Compartir <span aria-hidden="true">→</span> «Añadir a pantalla de inicio» para usarla como app.
+    </footer>
+  </div>
+
+  <script src="./js/app.js" defer></script>
+</body>
+</html>
