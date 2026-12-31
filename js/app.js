@@ -24,6 +24,13 @@
     echoSub: $('#echoSub'),
     toneBtn: $('#toneBtn'),
     toneLabel: $('#toneLabel'),
+    lowLatencyToggle: $('#lowLatencyToggle'),
+    lowLatencySub: $('#lowLatencySub'),
+    routeSelect: $('#routeSelect'),
+    routeSub: $('#routeSub'),
+    diag: $('#diag'),
+    diagData: $('#diagData'),
+    player: $('#player'),
     onboarding: $('#onboarding'),
     speakerDone: $('#speakerDone'),
     skipOnboarding: $('#skipOnboarding'),
@@ -38,7 +45,7 @@
   const SETTINGS_KEY = 'microfono-bt-settings-v1';
   const PROGRESS_KEY = 'microfono-bt-progress-v1';
 
-  const settings = { gainDb: 4, echoCancellation: true };
+  const settings = { gainDb: 4, echoCancellation: true, lowLatency: false, outputRoute: 'direct' };
   const progress = { speaker: false, mic: false, installed: false };
   let installHelpOpen = false;
 
@@ -54,6 +61,8 @@
     compressor: null,
     gainNode: null,
     analyser: null,
+    streamDest: null,
+    silentGain: null,
     data: null,
     useFloat: true,
     raf: 0,
@@ -206,6 +215,7 @@
       els.heroTitle.textContent = 'Toca para hablar';
       els.heroSub.textContent = 'Tu voz saldrá por el parlante Bluetooth conectado.';
     }
+    updateDiag();
   }
 
   function updateGainUI() {
@@ -228,6 +238,90 @@
       : 'Voz más natural, pero en iPhone puede salir por el auricular interno.';
   }
 
+  function updateLowLatencyUI() {
+    els.lowLatencyToggle.setAttribute('aria-checked', String(settings.lowLatency));
+    els.lowLatencySub.textContent = settings.lowLatency
+      ? 'Experimental: quita el limitador y pide el mínimo retardo posible.'
+      : 'Normal: el limitador evita saturación (añade ~6 ms).';
+  }
+
+  function updateRouteUI() {
+    els.routeSelect.value = settings.outputRoute;
+    els.routeSub.textContent = settings.outputRoute === 'media'
+      ? 'Multimedia: envía el audio como reproducción; pruébala si la ruta directa no suena por el parlante (puede añadir retardo).'
+      : 'Directa: Web Audio, la ruta más rápida.';
+  }
+
+  /* ============================================================
+     Diagnóstico (datos del navegador, sin inventar cifras)
+     ============================================================ */
+  function supportsLatencyConstraint() {
+    try {
+      const md = navigator.mediaDevices;
+      if (!md || typeof md.getSupportedConstraints !== 'function') return false;
+      return md.getSupportedConstraints().latency === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function formatMs(seconds) {
+    return `${(seconds * 1000).toFixed(1)} ms`;
+  }
+
+  function describeBool(value) {
+    if (value === true) return 'sí';
+    if (value === false) return 'no';
+    return 'no informado';
+  }
+
+  function updateDiag() {
+    if (!els.diagData) return;
+    const lines = [];
+    const phase = state.active ? 'EN VIVO' : (state.starting ? 'iniciando…' : 'en espera');
+    lines.push(`Estado: ${phase}`);
+    const route = settings.outputRoute === 'media' ? 'Multimedia (<audio>)' : 'Directa (Web Audio)';
+    lines.push(`Ruta: ${route} · Baja latencia: ${settings.lowLatency ? 'sí' : 'no'}`);
+
+    const session = getSession();
+    if (session) {
+      let type = '—';
+      try { type = session.type; } catch (_) { /* nada */ }
+      lines.push(`Sesión de audio iOS: ${type}`);
+    } else {
+      lines.push('Sesión de audio iOS (navigator.audioSession): no disponible');
+    }
+
+    const track = state.stream ? state.stream.getAudioTracks()[0] : null;
+    if (track) {
+      let s = {};
+      try { s = track.getSettings ? track.getSettings() : {}; } catch (_) { /* nada */ }
+      const sr = s.sampleRate ? `${Math.round(s.sampleRate)} Hz` : 'frecuencia no informada';
+      const ch = s.channelCount ? ` · ${s.channelCount} canal(es)` : '';
+      lines.push('');
+      lines.push(`Captura: ${sr}${ch}`);
+      lines.push(`  Cancelación de eco: ${describeBool(s.echoCancellation)}`);
+      lines.push(`  Supresión de ruido: ${describeBool(s.noiseSuppression)}`);
+      lines.push(`  Ganancia automática: ${describeBool(s.autoGainControl)}`);
+      if (typeof s.latency === 'number') lines.push(`  Latencia de captura informada: ${formatMs(s.latency)}`);
+    }
+
+    if (state.ctx) {
+      lines.push('');
+      lines.push(`Contexto: ${state.ctx.state} · ${Math.round(state.ctx.sampleRate)} Hz`);
+      if (typeof state.ctx.baseLatency === 'number') lines.push(`  baseLatency: ${formatMs(state.ctx.baseLatency)}`);
+      if (typeof state.ctx.outputLatency === 'number') lines.push(`  outputLatency: ${formatMs(state.ctx.outputLatency)}`);
+      else lines.push('  outputLatency: no informada por este navegador');
+    } else {
+      lines.push('');
+      lines.push('Contexto de audio: sin iniciar. Enciende el micrófono para leer los ajustes reales.');
+    }
+
+    lines.push('');
+    lines.push('Nota: son datos del navegador; el retardo del Bluetooth (unos 100–300 ms) no se puede medir desde la web.');
+    els.diagData.textContent = lines.join('\n');
+  }
+
   /* ============================================================
      Audio: motores
      ============================================================ */
@@ -246,7 +340,12 @@
       state.stream = null;
     }
 
-    ['source', 'highpass', 'compressor', 'gainNode', 'analyser'].forEach((key) => {
+    if (els.player) {
+      try { els.player.pause(); } catch (_) { /* nada */ }
+      try { els.player.srcObject = null; } catch (_) { /* nada */ }
+    }
+
+    ['source', 'highpass', 'compressor', 'gainNode', 'analyser', 'streamDest', 'silentGain'].forEach((key) => {
       if (state[key]) {
         try { state[key].disconnect(); } catch (_) { /* nada */ }
         state[key] = null;
@@ -330,22 +429,29 @@
       if (session) { try { session.type = 'auto'; } catch (_) { /* nada */ } }
 
       const wantsEcho = settings.echoCancellation;
+      const wantsLowLatency = settings.lowLatency;
+      const askLatency = wantsLowLatency && supportsLatencyConstraint();
+      const audioConstraints = {
+        echoCancellation: wantsEcho,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: { ideal: 1 },
+      };
+      if (askLatency) audioConstraints.latency = { ideal: 0 };
+
       let stream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: wantsEcho,
-            noiseSuppression: false,
-            autoGainControl: false,
-            channelCount: { ideal: 1 },
-          },
+          audio: audioConstraints,
           video: false,
         });
       } catch (err) {
         // Algunos dispositivos rechazan las restricciones «ideales»: reintento simple.
         if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
+          const simple = { echoCancellation: wantsEcho };
+          if (askLatency) simple.latency = { ideal: 0 };
           stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: wantsEcho },
+            audio: simple,
             video: false,
           });
         } else {
@@ -372,20 +478,14 @@
         return;
       }
 
-      // Cadena: micrófono → filtro de graves → limitador → refuerzo → medidor → salida
+      // Cadena: micrófono → filtro de graves → [limitador] → refuerzo → salida
+      // El medidor va en una rama paralela para no formar parte de la ruta de audio.
       const source = ctx.createMediaStreamSource(stream);
 
       const highpass = ctx.createBiquadFilter();
       highpass.type = 'highpass';
       highpass.frequency.value = 90;
       highpass.Q.value = 0.707;
-
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -10;
-      compressor.knee.value = 8;
-      compressor.ratio.value = 12;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.25;
 
       const gainNode = ctx.createGain();
       gainNode.gain.value = dbToLin(settings.gainDb);
@@ -395,20 +495,63 @@
       analyser.smoothingTimeConstant = 0.3;
 
       source.connect(highpass);
-      highpass.connect(compressor);
-      compressor.connect(gainNode);
-      gainNode.connect(analyser);
-      analyser.connect(ctx.destination);
+      let tail = highpass;
+      let compressor = null;
+
+      if (!wantsLowLatency) {
+        // El compresor añade ~6 ms de look-ahead; en modo baja latencia se omite.
+        compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -10;
+        compressor.knee.value = 8;
+        compressor.ratio.value = 12;
+        compressor.attack.value = 0.003;
+        compressor.release.value = 0.25;
+        highpass.connect(compressor);
+        tail = compressor;
+      }
+
+      tail.connect(gainNode);
+      gainNode.connect(analyser); // rama paralela: solo mide
+
+      let streamDest = null;
+      let silentGain = null;
+      if (settings.outputRoute === 'media') {
+        // Ruta multimedia: sale por un <audio> para quedarse en la ruta multimedia (A2DP) del parlante.
+        streamDest = ctx.createMediaStreamDestination();
+        gainNode.connect(streamDest);
+        // Conexión silenciosa para que el grafo siga activo en todos los navegadores.
+        silentGain = ctx.createGain();
+        silentGain.gain.value = 0;
+        gainNode.connect(silentGain);
+        silentGain.connect(ctx.destination);
+      } else {
+        gainNode.connect(ctx.destination);
+      }
 
       state.source = source;
       state.highpass = highpass;
       state.compressor = compressor;
       state.gainNode = gainNode;
       state.analyser = analyser;
+      state.streamDest = streamDest;
+      state.silentGain = silentGain;
       state.useFloat = typeof analyser.getFloatTimeDomainData === 'function';
       state.data = state.useFloat
         ? new Float32Array(analyser.fftSize)
         : new Uint8Array(analyser.fftSize);
+
+      if (streamDest) {
+        els.player.srcObject = streamDest.stream;
+        try {
+          await els.player.play();
+        } catch (_) {
+          throw new Error('no se pudo activar la ruta multimedia de salida; cambia la ruta a «Directa» e inténtalo de nuevo');
+        }
+      }
+      if (token !== state.token) {
+        cleanupAudio();
+        return;
+      }
 
       const track = stream.getAudioTracks()[0];
       if (track) {
@@ -471,6 +614,7 @@
     els.toneLabel.textContent = 'Reproduciendo tono…';
     const session = getSession();
     let ctx = null;
+    let toneDest = null;
 
     try {
       if (session) { try { session.type = 'playback'; } catch (_) { /* nada */ } }
@@ -483,7 +627,16 @@
       master.gain.exponentialRampToValueAtTime(0.3, t0 + 0.07);
       master.gain.setValueAtTime(0.3, t0 + 0.95);
       master.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.18);
-      master.connect(ctx.destination);
+
+      if (settings.outputRoute === 'media') {
+        // El tono de prueba sale por la misma ruta multimedia que usará el micrófono.
+        toneDest = ctx.createMediaStreamDestination();
+        master.connect(toneDest);
+        els.player.srcObject = toneDest.stream;
+        await els.player.play();
+      } else {
+        master.connect(ctx.destination);
+      }
 
       [523.25, 659.25, 783.99].forEach((freq, i) => {
         const osc = ctx.createOscillator();
@@ -507,6 +660,10 @@
     } catch (_) {
       showAlert('No se pudo reproducir el tono de prueba.', 'error', 3500);
     } finally {
+      if (toneDest && els.player) {
+        try { els.player.pause(); } catch (_) { /* nada */ }
+        try { els.player.srcObject = null; } catch (_) { /* nada */ }
+      }
       if (ctx) { try { await ctx.close(); } catch (_) { /* nada */ } }
       if (session) { try { session.type = 'auto'; } catch (_) { /* nada */ } }
       state.toning = false;
@@ -613,6 +770,36 @@
       }
     });
 
+    els.lowLatencyToggle.addEventListener('click', async () => {
+      settings.lowLatency = !settings.lowLatency;
+      safeWrite(SETTINGS_KEY, settings);
+      updateLowLatencyUI();
+      if (state.active || state.starting) {
+        // Cambia la cadena de audio (con o sin limitador): reiniciamos.
+        await restart();
+      } else {
+        updateDiag();
+      }
+    });
+
+    els.routeSelect.addEventListener('change', async () => {
+      settings.outputRoute = els.routeSelect.value === 'media' ? 'media' : 'direct';
+      safeWrite(SETTINGS_KEY, settings);
+      updateRouteUI();
+      if (state.active || state.starting) {
+        // Cambia el destino de la salida: reiniciamos.
+        await restart();
+      } else {
+        updateDiag();
+      }
+    });
+
+    if (els.diag) {
+      els.diag.addEventListener('toggle', () => {
+        if (els.diag.open) updateDiag();
+      });
+    }
+
     els.toneBtn.addEventListener('click', playTone);
 
     els.speakerDone.addEventListener('click', () => markProgress('speaker', true));
@@ -643,6 +830,9 @@
       if (state.ctx && state.ctx.state === 'suspended') {
         state.ctx.resume().catch(() => {});
       }
+      if (settings.outputRoute === 'media' && els.player && els.player.paused) {
+        els.player.play().catch(() => {});
+      }
     });
 
     window.addEventListener('pagehide', () => {
@@ -663,10 +853,18 @@
     if (typeof savedSettings.echoCancellation === 'boolean') {
       settings.echoCancellation = savedSettings.echoCancellation;
     }
+    if (typeof savedSettings.lowLatency === 'boolean') {
+      settings.lowLatency = savedSettings.lowLatency;
+    }
+    if (savedSettings.outputRoute === 'direct' || savedSettings.outputRoute === 'media') {
+      settings.outputRoute = savedSettings.outputRoute;
+    }
 
     loadProgress();
     updateGainUI();
     updateEchoUI();
+    updateLowLatencyUI();
+    updateRouteUI();
     setPhase('idle');
     renderOnboarding();
     bindEvents();

@@ -141,6 +141,29 @@
           </button>
         </div>
 
+        <div class="switch-row">
+          <div class="switch-copy">
+            <p class="switch-title" id="lowLatencyTitle">Baja latencia</p>
+            <p class="switch-sub" id="lowLatencySub">Normal: el limitador evita saturación (añade ~6 ms).</p>
+          </div>
+          <button id="lowLatencyToggle" class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="lowLatencyTitle">
+            <span class="knob" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div class="switch-row">
+          <div class="switch-copy">
+            <p class="switch-title" id="routeTitle">Ruta de salida</p>
+            <p class="switch-sub" id="routeSub">Directa: Web Audio, la ruta más rápida.</p>
+          </div>
+          <div class="select-wrap">
+            <select id="routeSelect" class="select" aria-labelledby="routeTitle">
+              <option value="direct">Directa</option>
+              <option value="media">Multimedia</option>
+            </select>
+          </div>
+        </div>
+
         <button id="toneBtn" class="ghost-btn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 9.5v5h3.4L12 18.6V5.4L7.4 9.5H4z"/>
@@ -151,12 +174,21 @@
         </button>
       </section>
 
+      <details class="card diag" id="diag">
+        <summary>Diagnóstico y latencia</summary>
+        <div class="diag-body">
+          <p class="diag-note">Lo que el navegador informa de verdad sobre la captura y la salida. No incluye el retardo del Bluetooth.</p>
+          <pre class="diag-pre" id="diagData" aria-live="polite">Abre el diagnóstico para ver los datos.</pre>
+        </div>
+      </details>
+
       <section class="card tips" aria-labelledby="tipsTitle">
         <h3 id="tipsTitle">Para que suene bien</h3>
         <ul>
           <li><b>Empareja primero</b> tu parlante en Ajustes → Bluetooth.</li>
           <li><b>Aleja el iPhone del parlante</b> para evitar el acople (ese chillido).</li>
-          <li><b>Sube el volumen poco a poco</b>: el Bluetooth añade unos 0,2 s de retraso.</li>
+          <li><b>Sube el volumen poco a poco</b>: el Bluetooth añade unos 0,2 s de retraso; el modo «Baja latencia» recorta lo que depende de la app.</li>
+          <li><b>¿No sale por el parlante?</b> Cambia «Ruta de salida» a «Multimedia» y prueba otra vez.</li>
         </ul>
       </section>
     </main>
@@ -165,6 +197,8 @@
       En iPhone: Compartir <span aria-hidden="true">→</span> «Añadir a pantalla de inicio» para usarla como app.
     </footer>
   </div>
+
+  <audio id="player" playsinline aria-hidden="true" hidden></audio>
 
   <script src="./js/app.js" defer></script>
 </body>
