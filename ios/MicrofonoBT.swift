@@ -15,6 +15,90 @@ struct MicrofonoBTApp: App {
     }
 }
 
+// Entrada y salida de audio directas (RemoteIO), en bloques de 128 para el anti-eco.
+final class AudioIO {
+    let dsp: AntiEcho
+    private var unit: AudioUnit?
+    private let maxFrames = 4096
+    private let captured: UnsafeMutablePointer<Float>
+    private let inBlock = UnsafeMutablePointer<Float>.allocate(capacity: 128)
+    private let outBlock = UnsafeMutablePointer<Float>.allocate(capacity: 128)
+    private var at = 0
+
+    init(sampleRate: Double) throws {
+        dsp = AntiEcho(sampleRate: sampleRate)
+        captured = .allocate(capacity: maxFrames)
+        captured.initialize(repeating: 0, count: maxFrames)
+        inBlock.initialize(repeating: 0, count: 128)
+        outBlock.initialize(repeating: 0, count: 128)
+
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_RemoteIO,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        guard let component = AudioComponentFindNext(nil, &desc) else { throw AudioIO.failure(-1) }
+        try AudioIO.check(AudioComponentInstanceNew(component, &unit))
+        guard let unit = unit else { throw AudioIO.failure(-2) }
+
+        var on: UInt32 = 1
+        let small = UInt32(MemoryLayout<UInt32>.size)
+        try AudioIO.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &on, small))
+        var format = AudioStreamBasicDescription(
+            mSampleRate: sampleRate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
+            mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
+        let size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try AudioIO.check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &format, size))
+        try AudioIO.check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, size))
+        var most = UInt32(maxFrames)
+        try AudioIO.check(AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &most, small))
+
+        var callback = AURenderCallbackStruct(inputProc: { ref, flags, time, _, frames, data in
+            Unmanaged<AudioIO>.fromOpaque(ref).takeUnretainedValue().render(flags, time, frames, data)
+        }, inputProcRefCon: Unmanaged.passUnretained(self).toOpaque())
+        try AudioIO.check(AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
+                                               &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)))
+        try AudioIO.check(AudioUnitInitialize(unit))
+        try AudioIO.check(AudioOutputUnitStart(unit))
+    }
+
+    private func render(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ time: UnsafePointer<AudioTimeStamp>,
+                        _ frames: UInt32, _ data: UnsafeMutablePointer<AudioBufferList>?) -> OSStatus {
+        guard let unit = unit, let data = data, let raw = data.pointee.mBuffers.mData, Int(frames) <= maxFrames else { return noErr }
+        let out = raw.assumingMemoryBound(to: Float.self)
+        let count = Int(frames)
+        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+            mNumberChannels: 1, mDataByteSize: frames * 4, mData: UnsafeMutableRawPointer(captured)))
+        let status = AudioUnitRender(unit, flags, time, 1, frames, &list)
+        if status != noErr { for i in 0..<count { captured[i] = 0 } }
+        for i in 0..<count {
+            inBlock[at] = captured[i]
+            out[i] = outBlock[at]
+            at += 1
+            if at == 128 { at = 0; dsp.process(inBlock, outBlock) }
+        }
+        return noErr
+    }
+
+    func stop() {
+        guard let unit = unit else { return }
+        AudioOutputUnitStop(unit)
+        AudioUnitUninitialize(unit)
+        AudioComponentInstanceDispose(unit)
+        self.unit = nil
+    }
+
+    deinit {
+        stop()
+        captured.deallocate(); inBlock.deallocate(); outBlock.deallocate()
+    }
+
+    private static func failure(_ code: OSStatus) -> NSError {
+        NSError(domain: "audio", code: Int(code), userInfo: [NSLocalizedDescriptionKey: "error de audio \(code)"])
+    }
+    private static func check(_ status: OSStatus) throws { if status != noErr { throw failure(status) } }
+}
+
 final class Mic: ObservableObject {
     @Published var active = false
     @Published var level: Float = 0
@@ -23,8 +107,11 @@ final class Mic: ObservableObject {
     @Published var message = ""
 
     // Ajustes (se guardan)
-    @Published var volume: Double { didSet { save("volume", volume); apply() } }
-    @Published var cut: Double { didSet { save("cut", cut); apply() } }
+    @Published var volume: Double {
+        didSet { save("volume2", volume); apply(); io?.dsp.userChangedGain() }
+    }
+    @Published var calibrating = false
+    @Published var reduction = 0
     @Published var clear: Bool { didSet { UserDefaults.standard.set(clear, forKey: "clear"); apply() } }
     @Published var lowerMusic: Bool {
         didSet {
@@ -33,17 +120,14 @@ final class Mic: ObservableObject {
         }
     }
 
-    private var engine: AVAudioEngine?
-    private var eq: AVAudioUnitEQ?
-    private var dynamics: AVAudioUnitEffect?
-    private var limiter: AVAudioUnitEffect?
+    private var io: AudioIO?
+    private var timer: Timer?
     private let session = AVAudioSession.sharedInstance()
     private var restarting = false
 
     init() {
         let d = UserDefaults.standard
-        volume = d.object(forKey: "volume") as? Double ?? 6
-        cut = d.object(forKey: "cut") as? Double ?? 40
+        volume = d.object(forKey: "volume2") as? Double ?? 0
         clear = d.object(forKey: "clear") as? Bool ?? true
         lowerMusic = d.object(forKey: "lowerMusic") as? Bool ?? true
 
@@ -55,9 +139,8 @@ final class Mic: ObservableObject {
             let reason = AVAudioSession.RouteChangeReason(rawValue: raw)
             if self.active, reason == .newDeviceAvailable || reason == .oldDeviceUnavailable { self.restart() }
         }
-        center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
-            guard let self = self, self.active, note.object as? AVAudioEngine === self.engine else { return }
-            self.restart()
+        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            if self?.active == true { self?.restart() }
         }
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let self = self, self.active else { return }
@@ -82,47 +165,28 @@ final class Mic: ObservableObject {
     private func start() {
         do {
             // Sin .allowBluetooth (manos libres): así el parlante queda en modo música.
-            var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .allowAirPlay, .mixWithOthers]
+            var options: AVAudioSession.CategoryOptions = [.allowBluetoothA2DP, .allowAirPlay, .mixWithOthers, .defaultToSpeaker]
             if lowerMusic { options.insert(.duckOthers) }
             try session.setCategory(.playAndRecord, mode: .default, options: options)
+            try? session.setPreferredSampleRate(48000)
             try? session.setPreferredIOBufferDuration(0.005)
             try session.setActive(true)
             if let phone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
                 try? session.setPreferredInput(phone)
             }
 
-            let engine = AVAudioEngine()
-            let format = engine.inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                throw NSError(domain: "mic", code: 1, userInfo: [NSLocalizedDescriptionKey: "el micrófono no está disponible"])
-            }
-            let eq = AVAudioUnitEQ(numberOfBands: 4)
-            let dynamics = Mic.effect(kAudioUnitSubType_DynamicsProcessor)
-            let limiter = Mic.effect(kAudioUnitSubType_PeakLimiter)
-            [eq, dynamics, limiter].forEach { engine.attach($0) }
-            engine.connect(engine.inputNode, to: dynamics, format: format)
-            engine.connect(dynamics, to: eq, format: format)
-            engine.connect(eq, to: limiter, format: format)
-            engine.connect(limiter, to: engine.mainMixerNode, format: format)
-
-            limiter.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
-                guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-                var sum: Float = 0
-                for i in 0..<Int(buffer.frameLength) { sum += data[i] * data[i] }
-                let db = 10 * log10(sum / Float(buffer.frameLength) + 1e-9)
-                let value = max(0, min(1, (db + 55) / 50))
-                DispatchQueue.main.async { self?.level = value }
-            }
-
-            self.engine = engine
-            self.eq = eq
-            self.dynamics = dynamics
-            self.limiter = limiter
+            io = try AudioIO(sampleRate: session.sampleRate)
             apply()
-            engine.prepare()
-            try engine.start()
             active = true
             message = ""
+            calibrating = true
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self = self, let dsp = self.io?.dsp else { return }
+                self.level = max(0, min(1, (20 * log10(dsp.level + 1e-6) + 55) / 50))
+                if self.calibrating != dsp.calibrating { self.calibrating = dsp.calibrating }
+                if self.reduction != Int(dsp.reduction) { self.reduction = Int(dsp.reduction) }
+            }
             UIApplication.shared.isIdleTimerDisabled = true
             readRoute()
         } catch {
@@ -132,40 +196,12 @@ final class Mic: ObservableObject {
         }
     }
 
-    private static func effect(_ subtype: OSType) -> AVAudioUnitEffect {
-        AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
-            componentType: kAudioUnitType_Effect,
-            componentSubType: subtype,
-            componentManufacturer: kAudioUnitManufacturer_Apple,
-            componentFlags: 0, componentFlagsMask: 0))
+    private func apply() {
+        io?.dsp.gain = powf(10, Float(volume) / 20)
+        io?.dsp.clear = clear
     }
 
-    private func apply() {
-        if let eq = eq {
-            func band(_ i: Int, _ type: AVAudioUnitEQFilterType, _ hz: Float, _ db: Float, _ width: Float) {
-                let b = eq.bands[i]
-                b.filterType = type; b.frequency = hz; b.gain = db; b.bandwidth = width; b.bypass = false
-            }
-            band(0, .highPass, 110, 0, 1)
-            band(1, .parametric, 280, clear ? -4 : 0, 1.4)
-            band(2, .parametric, 3200, clear ? 4 : 0, 1.6)
-            band(3, .highShelf, 7500, clear ? 3 : 0, 1)
-            eq.globalGain = Float(min(24, max(-24, volume)))
-        }
-        if let unit = dynamics?.audioUnit {
-            // 0 umbral · 1 margen · 2 expansión · 3 umbral de corte · 4 ataque · 5 caída · 6 ganancia
-            let gate = Float(-70 + cut * 0.45) // 0 → −70 dB (no corta) · 100 → −25 dB
-            let values: [(AudioUnitParameterID, Float)] = [
-                (0, -18), (1, 6), (2, cut < 1 ? 1 : 6), (3, gate), (4, 0.003), (5, 0.12), (6, 0),
-            ]
-            for (id, value) in values { AudioUnitSetParameter(unit, id, kAudioUnitScope_Global, 0, value, 0) }
-        }
-        if let unit = limiter?.audioUnit {
-            AudioUnitSetParameter(unit, 0, kAudioUnitScope_Global, 0, 0.002, 0)
-            AudioUnitSetParameter(unit, 1, kAudioUnitScope_Global, 0, 0.03, 0)
-            AudioUnitSetParameter(unit, 2, kAudioUnitScope_Global, 0, 0, 0)
-        }
-    }
+    func recalibrate() { if active { restart() } }
 
     private func restart() {
         guard !restarting else { return }
@@ -178,9 +214,11 @@ final class Mic: ObservableObject {
     }
 
     private func teardown() {
-        limiter?.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil; eq = nil; dynamics = nil; limiter = nil
+        timer?.invalidate(); timer = nil
+        io?.stop()
+        io = nil
+        calibrating = false
+        reduction = 0
         level = 0
     }
 
@@ -262,7 +300,11 @@ struct ContentView: View {
                 .accessibilityLabel(mic.active ? "Apagar micrófono" : "Encender micrófono")
                 .padding(.top, 16)
 
-                Text(mic.active ? "Estás en vivo" : "Toca para cantar").font(.title2).bold()
+                Text(!mic.active ? "Toca para cantar" : mic.calibrating ? "Calibrando… no hables" : "¡A cantar!")
+                    .font(.title2).bold()
+                if mic.calibrating {
+                    Text("Con la música en pausa. Oirás un «shhh» de 2 segundos.").font(.footnote)
+                }
                 ProgressView(value: mic.level).tint(.cyan)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -270,6 +312,9 @@ struct ContentView: View {
                     Text("Suena en: \(mic.output)")
                     if mic.active && !mic.speakerIsExternal {
                         Text("Conecta el parlante en Ajustes → Bluetooth.").foregroundColor(.yellow)
+                    }
+                    if mic.reduction > 0 {
+                        Text("Se acoplaba: bajé tu voz \(mic.reduction) dB. Aleja el celular del parlante.").foregroundColor(.yellow)
                     }
                     if !mic.message.isEmpty { Text(mic.message).foregroundColor(.yellow) }
                 }
@@ -280,12 +325,9 @@ struct ContentView: View {
                     Text("Volumen de mi voz: \(Int(mic.volume)) dB")
                     Slider(value: $mic.volume, in: -12...24, step: 1)
                 }
-                VStack(alignment: .leading) {
-                    Text("Corte de eco: \(Int(mic.cut)) %")
-                    Slider(value: $mic.cut, in: 0...100, step: 5)
-                    Text("Súbelo si vuelve el eco. Bájalo si se corta tu voz.")
-                        .font(.caption).foregroundColor(.secondary)
-                }
+                Button("Calibrar otra vez", action: mic.recalibrate)
+                    .buttonStyle(.bordered)
+                    .disabled(!mic.active || mic.calibrating)
                 Toggle("Bajar la música mientras canto", isOn: $mic.lowerMusic)
                 Toggle("Voz más clara", isOn: $mic.clear)
             }
