@@ -22,6 +22,8 @@
     gainVal: $('#gainVal'),
     echoToggle: $('#echoToggle'),
     echoSub: $('#echoSub'),
+    singingToggle: $('#singingToggle'),
+    singingSub: $('#singingSub'),
     antiEchoToggle: $('#antiEchoToggle'),
     antiEchoSub: $('#antiEchoSub'),
     toneBtn: $('#toneBtn'),
@@ -57,7 +59,7 @@
   const MEASURE_WINDOW_S = 0.85;  // escucha tras el barrido: cubre retardo + cola
   const MEASURE_AIR_M = 0.3;      // distancia típica iPhone-parlante; se descuenta del total
 
-  const settings = { gainDb: 4, echoCancellation: true, antiEcho: true, lowLatency: false, outputRoute: 'direct' };
+  const settings = { gainDb: 4, echoCancellation: true, antiEcho: true, singing: false, lowLatency: false, outputRoute: 'direct' };
   const progress = { speaker: false, mic: false, installed: false };
   let installHelpOpen = false;
 
@@ -72,6 +74,7 @@
     highpass: null,
     compressor: null,
     antiEcho: null,
+    calibrating: false,
     gainNode: null,
     analyser: null,
     streamDest: null,
@@ -226,8 +229,16 @@
 
     if (phase === 'active') {
       els.statusText.textContent = 'En vivo';
-      els.heroTitle.textContent = 'Estás en vivo';
-      els.heroSub.textContent = 'Habla con calma: tu voz sale por el parlante.';
+      if (state.calibrating) {
+        els.statusText.textContent = 'Calibrando';
+        els.heroTitle.textContent = 'Calibrando… no hables';
+        els.heroSub.textContent = 'Oirás un «shhh» de 2 segundos: la app aprende cómo suena tu parlante.';
+      } else {
+        els.heroTitle.textContent = 'Estás en vivo';
+        els.heroSub.textContent = state.antiEcho && settings.singing
+          ? '¡A cantar! Mantén el iPhone cerca de la boca.'
+          : 'Habla con calma: tu voz sale por el parlante.';
+      }
     } else if (phase === 'starting') {
       els.statusText.textContent = 'Conectando…';
       els.heroTitle.textContent = 'Encendiendo…';
@@ -260,6 +271,14 @@
     els.echoSub.textContent = settings.echoCancellation
       ? 'Mantiene el sonido en el parlante y reduce acoples.'
       : 'Voz más natural, pero en iPhone puede salir por el auricular interno.';
+  }
+
+  function updateSingingUI() {
+    if (!els.singingToggle || !els.singingSub) return;
+    els.singingToggle.setAttribute('aria-checked', String(settings.singing));
+    els.singingSub.textContent = settings.singing
+      ? 'Voz clara y afinada, sin efectos. Pausa la música al encender el micrófono: calibra 2 s.'
+      : 'Voz más clara para karaoke, sin reverberación ni eco.';
   }
 
   function updateAntiEchoUI() {
@@ -319,7 +338,7 @@
     lines.push(`Ruta: ${route} · Baja latencia: ${settings.lowLatency ? 'sí' : 'no'}`);
 
     if (state.active) {
-      lines.push(`Anti-eco del parlante: ${state.antiEcho ? 'activo' : (settings.antiEcho ? 'no disponible en este navegador' : 'desactivado')}`);
+      lines.push(`Anti-eco del parlante: ${state.antiEcho ? (settings.singing ? 'activo (modo canto)' : 'activo') : (settings.antiEcho ? 'no disponible en este navegador' : 'desactivado')}`);
     }
 
     const session = getSession();
@@ -418,7 +437,7 @@
   function updateMeasureUI() {
     if (!els.measureBtn) return;
     const supported = typeof window.AudioWorkletNode === 'function';
-    els.measureBtn.disabled = !state.active || state.measuring || !supported;
+    els.measureBtn.disabled = !state.active || state.measuring || state.calibrating || !supported;
     if (els.measureLabel) {
       els.measureLabel.textContent = state.measuring
         ? `Midiendo retardo… (${state.measureRun}/${state.measureTotal})`
@@ -686,6 +705,7 @@
      ============================================================ */
   function cleanupAudio() {
     state.token++;
+    state.calibrating = false;
 
     if (state.raf) {
       cancelAnimationFrame(state.raf);
@@ -843,7 +863,7 @@
 
       // El anti-eco necesita AudioWorklet; si falta o falla, se usa la cadena clásica.
       let antiEcho = null;
-      if (settings.antiEcho && ctx.audioWorklet && typeof window.AudioWorkletNode === 'function') {
+      if ((settings.antiEcho || settings.singing) && ctx.audioWorklet && typeof window.AudioWorkletNode === 'function') {
         try {
           await ctx.audioWorklet.addModule('./js/antifeedback-worklet.js');
           if (token !== state.token) return;
@@ -853,11 +873,16 @@
             outputChannelCount: [1],
             channelCount: 1,
             channelCountMode: 'explicit',
+            processorOptions: { singing: settings.singing },
           });
           antiEcho.parameters.get('gain').value = dbToLin(settings.gainDb);
           antiEcho.port.onmessage = (event) => {
             const msg = event.data || {};
             const now = performance.now();
+            if (msg.type === 'ready' && token === state.token) {
+              state.calibrating = false;
+              if (state.active) setPhase('active');
+            }
             if (msg.type === 'howl' && state.active && now - state.lastFeedbackAt > 9000) {
               state.lastFeedbackAt = now;
               showAlert('Acople detectado: bajé el volumen un momento. Aleja el iPhone del parlante o baja su volumen.', 'warn', 4500);
@@ -867,6 +892,7 @@
           antiEcho = null;
         }
         if (token !== state.token) return;
+        state.calibrating = !!antiEcho && settings.singing;
       }
 
       // Cadena: micrófono → filtro de graves → [anti-eco | limitador] → refuerzo → salida
@@ -1218,6 +1244,19 @@
       }
     });
 
+    if (els.singingToggle) {
+      els.singingToggle.addEventListener('click', async () => {
+        settings.singing = !settings.singing;
+        safeWrite(SETTINGS_KEY, settings);
+        updateSingingUI();
+        if (state.active || state.starting) {
+          await restart();
+        } else {
+          updateDiag();
+        }
+      });
+    }
+
     if (els.antiEchoToggle) {
       els.antiEchoToggle.addEventListener('click', async () => {
         settings.antiEcho = !settings.antiEcho;
@@ -1342,6 +1381,9 @@
     if (typeof savedSettings.echoCancellation === 'boolean') {
       settings.echoCancellation = savedSettings.echoCancellation;
     }
+    if (typeof savedSettings.singing === 'boolean') {
+      settings.singing = savedSettings.singing;
+    }
     if (typeof savedSettings.antiEcho === 'boolean') {
       settings.antiEcho = savedSettings.antiEcho;
     }
@@ -1355,6 +1397,7 @@
     loadProgress();
     updateGainUI();
     updateEchoUI();
+    updateSingingUI();
     updateAntiEchoUI();
     updateLowLatencyUI();
     updateRouteUI();

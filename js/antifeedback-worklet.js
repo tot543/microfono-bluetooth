@@ -7,12 +7,16 @@
    2. Supresor: atenúa lo que quede cuando solo se oye el parlante.
    3. Desplazamiento de 5 Hz: separa voz y retorno, y dificulta el chillido.
    4. Guardia: si el nivel queda alto sin pausas (acople), baja la salida.
+   Modo canto: sin desplazamiento de tono, con más agudos, ecualización de voz,
+   compresión suave y silencio cuando nadie canta. No añade reverberación ni eco.
+   Una nota larga se parece a su propio eco, así que aquí el parlante se aprende
+   al encender con una señal conocida que se repite (~2 s, como un «shhh») y
+   después solo se ajusta en las pausas.
    No añade bloques de retardo: trabaja sobre los 128 fotogramas de cada ciclo. */
 
 const B = 128;
 const N = 256;
 const TAIL_S = 0.5;
-const TOP_HZ = 9000;
 const SHIFT_HZ = 5;
 const A2 = 0.99995;          // el eco cambia despacio (mover el iPhone, reloj del Bluetooth)
 const CONSTRAIN_PER_BLOCK = 4;
@@ -53,6 +57,39 @@ function fft(re, im, inverse) {
   if (inverse) for (let i = 0; i < N; i++) { re[i] /= N; im[i] /= N; }
 }
 
+// FFT de cualquier potencia de 2, solo para la calibración.
+function bigFft(re, im, inverse) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let t = re[i]; re[i] = re[j]; re[j] = t;
+      t = im[i]; im[i] = im[j]; im[j] = t;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >> 1;
+    const ang = ((inverse ? 2 : -2) * Math.PI) / len;
+    for (let k = 0; k < half; k++) {
+      const wr = Math.cos(ang * k);
+      const wi = Math.sin(ang * k);
+      for (let a = k; a < n; a += len) {
+        const b = a + half;
+        const xr = re[b] * wr - im[b] * wi;
+        const xi = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi;
+        re[a] += xr; im[a] += xi;
+      }
+    }
+  }
+  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+
+const CAL = 32768;       // un periodo de la señal de calibración (~0,7 s)
+const CAL_REPEATS = 3;   // el primero llena la sala; los otros dos se promedian
+
 // Pasabajos Butterworth de 2.º orden.
 class LowPass {
   constructor(freq, q) {
@@ -68,6 +105,34 @@ class LowPass {
     const y = this.b0 * x + this.z1;
     this.z1 = 2 * this.b0 * x - this.a1 * y + this.z2;
     this.z2 = this.b0 * x - this.a2 * y;
+    return y;
+  }
+}
+
+// Ecualizador paramétrico (campana) y realce de agudos (RBJ).
+class Eq {
+  constructor(type, freq, db, q) {
+    const A = Math.pow(10, db / 40);
+    const w = (2 * Math.PI * freq) / sampleRate;
+    const c = Math.cos(w);
+    const al = Math.sin(w) / (2 * q);
+    let b; let a;
+    if (type === 'peak') {
+      b = [1 + al * A, -2 * c, 1 - al * A];
+      a = [1 + al / A, -2 * c, 1 - al / A];
+    } else {
+      const s = 2 * Math.sqrt(A) * al;
+      b = [A * (A + 1 + (A - 1) * c + s), -2 * A * (A - 1 + (A + 1) * c), A * (A + 1 + (A - 1) * c - s)];
+      a = [A + 1 - (A - 1) * c + s, 2 * (A - 1 - (A + 1) * c), A + 1 - (A - 1) * c - s];
+    }
+    this.b0 = b[0] / a[0]; this.b1 = b[1] / a[0]; this.b2 = b[2] / a[0];
+    this.a1 = a[1] / a[0]; this.a2 = a[2] / a[0];
+    this.z1 = 0; this.z2 = 0;
+  }
+  run(x) {
+    const y = this.b0 * x + this.z1;
+    this.z1 = this.b1 * x - this.a1 * y + this.z2;
+    this.z2 = this.b2 * x - this.a2 * y;
     return y;
   }
 }
@@ -94,8 +159,24 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     return [{ name: 'gain', defaultValue: 1, minValue: 0, maxValue: 8, automationRate: 'k-rate' }];
   }
 
-  constructor() {
+  constructor(options) {
     super();
+    const opts = (options && options.processorOptions) || {};
+    this.singing = opts.singing === true;
+    const cut = this.singing ? 9500 : 7500;
+    const TOP_HZ = this.singing ? 16000 : 9000;
+    this.eq = this.singing
+      ? [new Eq('peak', 280, -4, 0.9), new Eq('peak', 3200, 4, 0.8), new Eq('shelf', 7000, 3, 0.707)]
+      : [];
+    this.env = 0;      // nivel de la voz para compresión y silencio
+    this.hold = 0;
+    this.dyn = 1;
+    this.calPos = -1;    // muestra de la calibración en curso (-1: sin calibrar)
+    this.calEnd = CAL * CAL_REPEATS + Math.ceil((0.5 * sampleRate) / B) * B;
+    if (this.singing) this.prepareCalibration(15000);
+    this.peakX = 0;
+    this.rescue = 0;     // bloques en los que vuelve a aprender sin esperar una pausa
+    this.shortX = 0;
     this.parts = Math.ceil((TAIL_S * sampleRate) / B);
     this.bins = Math.min(N / 2, Math.ceil((TOP_HZ * N) / sampleRate) + 1);
     const size = this.parts * this.bins;
@@ -109,7 +190,7 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     this.re = new Float64Array(N); this.im = new Float64Array(N);
     this.Er = new Float64Array(N); this.Ei = new Float64Array(N);
     this.x = new Float64Array(B); this.e = new Float64Array(B);
-    this.lpIn = [new LowPass(7500, 0.541), new LowPass(7500, 1.307)];
+    this.lpIn = [new LowPass(cut, 0.541), new LowPass(cut, 1.307)];
     this.apI = new AllPassChain([0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737]);
     this.apQ = new AllPassChain([0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278]);
     this.delayed = 0;
@@ -125,6 +206,56 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
       const msg = event.data || {};
       if (msg.type === 'freeze') this.frozen = msg.value === true;
     };
+  }
+
+  // Señal de espectro plano y fase aleatoria: al ser periódica, basta una división
+  // de espectros para obtener la respuesta parlante → sala → micrófono.
+  prepareCalibration(top) {
+    const re = new Float64Array(CAL); const im = new Float64Array(CAL);
+    const lo = Math.ceil((60 * CAL) / sampleRate);
+    const hi = Math.floor((top * CAL) / sampleRate);
+    for (let k = lo; k <= hi; k++) {
+      const ph = 2 * Math.PI * Math.random();
+      const mag = Math.min(1, Math.sqrt((1000 * CAL) / sampleRate / k) + 0.25);
+      re[k] = mag * Math.cos(ph); im[k] = mag * Math.sin(ph);
+      re[CAL - k] = re[k]; im[CAL - k] = -im[k];
+    }
+    bigFft(re, im, true);
+    let e = 0;
+    for (let i = 0; i < CAL; i++) e += re[i] * re[i];
+    const scale = 0.09 / Math.sqrt(e / CAL);
+    this.calOut = new Float32Array(CAL);
+    for (let i = 0; i < CAL; i++) this.calOut[i] = Math.max(-0.45, Math.min(0.45, re[i] * scale));
+    this.calRec = new Float64Array(CAL);
+    this.calPos = 0;
+  }
+
+  finishCalibration() {
+    const xr = Float64Array.from(this.calOut); const xi = new Float64Array(CAL);
+    const yr = this.calRec; const yi = new Float64Array(CAL);
+    for (let i = 0; i < CAL; i++) yr[i] /= CAL_REPEATS - 1;
+    bigFft(xr, xi, false);
+    bigFft(yr, yi, false);
+    let mean = 0;
+    for (let k = 0; k < CAL; k++) mean += xr[k] * xr[k] + xi[k] * xi[k];
+    const reg = (1e-3 * mean) / CAL;
+    for (let k = 0; k < CAL; k++) {
+      const d = xr[k] * xr[k] + xi[k] * xi[k] + reg;
+      const a = (yr[k] * xr[k] + yi[k] * xi[k]) / d;
+      yi[k] = (yi[k] * xr[k] - yr[k] * xi[k]) / d;
+      yr[k] = a;
+    }
+    bigFft(yr, yi, true);
+    // La salida de un ciclo llega al cálculo en el siguiente: se descuenta ese ciclo.
+    const { re, im, bins } = this;
+    for (let p = 0; p < this.parts; p++) {
+      re.fill(0); im.fill(0);
+      for (let i = 0; i < B; i++) re[i] = yr[(p + 1) * B + i] || 0;
+      fft(re, im, false);
+      for (let k = 0; k < bins; k++) { this.Wr[p * bins + k] = re[k]; this.Wi[p * bins + k] = im[k]; }
+    }
+    this.P.fill(1e-4);
+    this.calRec = null;
   }
 
   // Resta el eco estimado: x (micrófono) → e (voz limpia).
@@ -168,6 +299,14 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     this.powY = Math.max(sumY / B, this.powY * 0.956);
 
     if (this.frozen || sumX < 1e-10) return;
+    if (this.singing) {
+      if (this.calPos >= 0) return;
+      // Solo aprende justo después de callar: entonces queda el eco y no la voz.
+      this.shortX += 0.2 * (sumX - this.shortX);
+      this.peakX = Math.max(this.shortX, this.peakX * 0.9975);
+      if (this.rescue > 0) this.rescue--;
+      else if (this.shortX > 0.05 * this.peakX) return;
+    }
 
     Er.fill(0); Ei.fill(0);
     for (let i = 0; i < B; i++) Er[B + i] = e[i];
@@ -215,15 +354,35 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     }
   }
 
+  // Modo canto: empareja el volumen y silencia el micrófono cuando nadie canta.
+  dynamics() {
+    let sum = 0;
+    for (let i = 0; i < B; i++) sum += this.e[i] * this.e[i];
+    const rms = Math.sqrt(sum / B);
+    this.env += (rms > this.env ? 0.3 : 0.02) * (rms - this.env);
+    const db = 20 * Math.log10(this.env + 1e-6);
+    this.hold = db > -44 ? Math.round((0.35 * sampleRate) / B) : Math.max(0, this.hold - 1);
+    let target = db > -20 ? 1 - (db + 20) * 0.6 : 1;
+    if (this.hold === 0) target -= Math.min(24, (-44 - db) * 2 + 6);
+    const lin = Math.pow(10, target / 20);
+    return this.dyn + (lin > this.dyn ? 0.25 : 0.06) * (lin - this.dyn);
+  }
+
   updateGuard(rms) {
     // El habla tiene pausas entre sílabas; un acople se mantiene alto sin bajar.
     this.level = rms > this.level ? rms : this.level * 0.97 + rms * 0.03;
-    if (rms > 0.16 && rms > this.level * 0.6) this.loudBlocks++;
+    // Al cantar hay notas largas y fuertes: se espera más antes de actuar.
+    if (rms > (this.singing ? 0.2 : 0.16) && rms > this.level * 0.6) this.loudBlocks++;
     else this.loudBlocks = Math.max(0, this.loudBlocks - 6);
     const blocksPerSecond = sampleRate / B;
-    if (this.loudBlocks > 0.45 * blocksPerSecond) {
+    if (this.loudBlocks > (this.singing ? 0.8 : 0.45) * blocksPerSecond) {
       this.guard = Math.max(0.1, this.guard * 0.6);
       this.loudBlocks = 0;
+      if (this.singing) {
+        // El iPhone o el parlante cambió de sitio: se reaprende durante 2 s.
+        this.rescue = Math.round(2 * blocksPerSecond);
+        for (let i = 0; i < this.P.length; i++) this.P[i] = Math.max(this.P[i], 0.003);
+      }
       this.port.postMessage({ type: 'howl' });
     } else {
       this.guard = Math.min(1, this.guard * (1 + 0.25 / blocksPerSecond));
@@ -247,17 +406,32 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     const prevGate = this.gate;
     this.gate += (target > this.gate ? 0.35 : 0.12) * (target - this.gate);
 
+    const prevDyn = this.dyn;
+    if (this.singing) this.dyn = this.dynamics();
+
     let sum = 0;
     const inc = (2 * Math.PI * SHIFT_HZ) / sampleRate;
     for (let i = 0; i < B; i++) {
       const g = prevGate + ((this.gate - prevGate) * (i + 1)) / B;
-      const v = this.e[i];
-      const a = this.delayed;
-      this.delayed = this.apI.run(v);
-      const b = this.apQ.run(v);
-      this.phase += inc;
-      if (this.phase > Math.PI) this.phase -= 2 * Math.PI;
-      let y = (a * Math.cos(this.phase) + b * Math.sin(this.phase)) * g * gain * this.guard;
+      let v = this.e[i];
+      if (this.singing) {
+        for (let q = 0; q < this.eq.length; q++) v = this.eq[q].run(v);
+        v *= prevDyn + ((this.dyn - prevDyn) * (i + 1)) / B;
+      } else {
+        const a = this.delayed;
+        this.delayed = this.apI.run(v);
+        const b = this.apQ.run(v);
+        this.phase += inc;
+        if (this.phase > Math.PI) this.phase -= 2 * Math.PI;
+        v = a * Math.cos(this.phase) + b * Math.sin(this.phase);
+      }
+      let y = v * g * gain * this.guard;
+      if (this.calPos >= 0) {
+        // Mientras calibra no suena la voz.
+        const at = this.calPos + i;
+        if (at >= CAL && at < CAL * CAL_REPEATS) this.calRec[at % CAL] += this.x[i];
+        y = at < CAL * CAL_REPEATS ? this.calOut[at % CAL] : 0;
+      }
       // Limitador sin anticipación.
       const mag = Math.abs(y) * this.limit;
       if (mag > 0.7) this.limit *= 0.7 / mag;
@@ -270,7 +444,13 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
 
     this.ref.copyWithin(0, B);
     for (let i = 0; i < B; i++) this.ref[B + i] = out[i];
-    this.updateGuard(Math.sqrt(sum / B));
+    if (this.calPos >= 0) {
+      this.calPos += B;
+      if (this.calPos === CAL * CAL_REPEATS) this.finishCalibration();
+      if (this.calPos >= this.calEnd) { this.calPos = -1; this.port.postMessage({ type: 'ready' }); }
+    } else {
+      this.updateGuard(Math.sqrt(sum / B));
+    }
     return true;
   }
 }
