@@ -156,7 +156,7 @@ class AllPassChain {
 
 class AntiFeedbackProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
-    return [{ name: 'gain', defaultValue: 1, minValue: 0, maxValue: 8, automationRate: 'k-rate' }];
+    return [{ name: 'gain', defaultValue: 1, minValue: 0, maxValue: 16, automationRate: 'k-rate' }];
   }
 
   constructor(options) {
@@ -171,6 +171,8 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     this.env = 0;      // nivel de la voz para compresión y silencio
     this.hold = 0;
     this.dyn = 1;
+    this.voiceDb = -30;  // nivel habitual de quien canta (se aprende)
+    this.boost = 1;      // refuerzo de la voz en dB; baja si hay acople
     this.calPos = -1;    // muestra de la calibración en curso (-1: sin calibrar)
     this.calEnd = CAL * CAL_REPEATS + Math.ceil((0.5 * sampleRate) / B) * B;
     if (this.singing) this.prepareCalibration(15000);
@@ -361,9 +363,13 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
     const rms = Math.sqrt(sum / B);
     this.env += (rms > this.env ? 0.3 : 0.02) * (rms - this.env);
     const db = 20 * Math.log10(this.env + 1e-6);
-    this.hold = db > -44 ? Math.round((0.35 * sampleRate) / B) : Math.max(0, this.hold - 1);
-    let target = db > -20 ? 1 - (db + 20) * 0.6 : 1;
-    if (this.hold === 0) target -= Math.min(24, (-44 - db) * 2 + 6);
+    // El umbral sigue a la voz: hay micrófonos que la entregan muy baja.
+    const floor = Math.max(-66, Math.min(-44, this.voiceDb - 26));
+    this.hold = db > floor ? Math.round((0.35 * sampleRate) / B) : Math.max(0, this.hold - 1);
+    if (db > floor) this.voiceDb += (db > this.voiceDb ? 0.02 : 0.0006) * (db - this.voiceDb);
+    const level = db + this.boost;
+    let target = level > -15 ? this.boost - (level + 15) * 0.6 : this.boost;
+    if (this.hold === 0) target -= Math.min(24, (floor - db) * 2 + 6);
     const lin = Math.pow(10, target / 20);
     return this.dyn + (lin > this.dyn ? 0.25 : 0.06) * (lin - this.dyn);
   }
@@ -381,6 +387,7 @@ class AntiFeedbackProcessor extends AudioWorkletProcessor {
       if (this.singing) {
         // El iPhone o el parlante cambió de sitio: se reaprende durante 2 s.
         this.rescue = Math.round(2 * blocksPerSecond);
+        this.boost = Math.max(-6, this.boost - 2);
         for (let i = 0; i < this.P.length; i++) this.P[i] = Math.max(this.P[i], 0.003);
       }
       this.port.postMessage({ type: 'howl' });

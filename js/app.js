@@ -53,7 +53,7 @@
   const SETTINGS_KEY = 'microfono-bt-settings-v1';
   const PROGRESS_KEY = 'microfono-bt-progress-v1';
   const GAIN_MIN = -12;
-  const GAIN_MAX = 12;
+  const GAIN_MAX = 24;
   const MEASURE_RUNS = 5;
   const MEASURE_LEAD_S = 0.3;     // margen desde que se programa el barrido hasta que suena
   const MEASURE_WINDOW_S = 0.85;  // escucha tras el barrido: cubre retardo + cola
