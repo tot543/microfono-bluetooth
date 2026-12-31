@@ -86,6 +86,9 @@
     wakeLock: null,
     alertTimer: 0,
     measuring: false,
+    resumePending: false, // iOS cortó el micrófono: se recupera al volver
+    recovering: false,
+    lastRecoverAt: 0,
     measureRun: 0,
     measureTotal: 0,
     latencyResult: null,
@@ -826,9 +829,13 @@
 
       const ctx = new AC({ latencyHint: 'interactive' });
       state.ctx = ctx;
-      if (ctx.state === 'suspended') {
-        try { await ctx.resume(); } catch (_) { /* nada */ }
-      }
+      ctx.addEventListener('statechange', () => {
+        // iOS usa «interrupted» cuando otra app o una llamada toma el audio.
+        if (state.ctx === ctx && state.active && ctx.state !== 'running' && ctx.state !== 'closed') {
+          setTimeout(recover, 700);
+        }
+      });
+      await resumeContext(ctx);
       if (token !== state.token) {
         cleanupAudio();
         return;
@@ -948,7 +955,13 @@
       const track = stream.getAudioTracks()[0];
       if (track) {
         track.addEventListener('ended', () => {
-          if (state.active) stop('El micrófono se desconectó.');
+          if (!state.active || state.stream !== stream) return;
+          if (document.visibilityState !== 'visible') {
+            stop();
+            state.resumePending = true;
+          } else {
+            stop('El micrófono se desconectó.');
+          }
         });
       }
 
@@ -983,6 +996,45 @@
     setPhase('idle');
     resetMeter();
     if (wasRunning && message) showAlert(message, 'info', 4000);
+  }
+
+  // resume() puede quedarse esperando en iOS: no se espera más de lo necesario.
+  async function resumeContext(ctx) {
+    if (ctx.state === 'running' || ctx.state === 'closed') return;
+    await Promise.race([
+      ctx.resume().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+
+  // Recupera el micrófono cuando iOS lo cortó (otra app, llamada, segundo plano).
+  async function recover() {
+    if (document.visibilityState !== 'visible' || state.starting || state.recovering || state.measuring) return;
+    if (!state.active && !state.resumePending) return;
+    state.recovering = true;
+    try {
+      if (state.active && state.ctx) {
+        const token = state.token;
+        await resumeContext(state.ctx);
+        if (token !== state.token) return;
+        const track = state.stream && state.stream.getAudioTracks()[0];
+        const healthy = state.ctx.state === 'running' && track && track.readyState === 'live' && !track.muted;
+        if (healthy) return;
+        if (performance.now() - state.lastRecoverAt > 5000) {
+          state.lastRecoverAt = performance.now();
+          await restart();
+        }
+      } else {
+        state.resumePending = false;
+        state.lastRecoverAt = performance.now();
+        await start();
+      }
+      if (state.active && state.ctx && state.ctx.state !== 'running') {
+        showAlert('El iPhone pausó el micrófono. Toca la pantalla para reactivarlo.', 'warn', 6000);
+      }
+    } finally {
+      state.recovering = false;
+    }
   }
 
   async function restart() {
@@ -1139,6 +1191,7 @@
   function bindEvents() {
     els.micBtn.addEventListener('click', async () => {
       if (state.starting) return;
+      state.resumePending = false;
       if (state.active) {
         stop();
       } else {
@@ -1247,19 +1300,32 @@
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState !== 'visible' || !state.active) return;
+      if (document.visibilityState !== 'visible') return;
+      // Al volver de otra app iOS puede haber cortado el audio: se le da un momento y se recupera.
+      setTimeout(recover, 600);
+      if (!state.active) return;
       if (!state.wakeLock) requestWakeLock();
-      // Al volver de segundo plano iOS puede suspender el contexto: lo reanudamos.
-      if (state.ctx && state.ctx.state === 'suspended') {
-        state.ctx.resume().catch(() => {});
-      }
       if (settings.outputRoute === 'media' && els.player && els.player.paused) {
         els.player.play().catch(() => {});
       }
     });
 
     window.addEventListener('pagehide', () => {
-      if (state.active || state.starting) stop();
+      if (state.active || state.starting) {
+        stop();
+        state.resumePending = true;
+      }
+    });
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) setTimeout(recover, 600);
+    });
+
+    // Si iOS exige un toque para reanudar el audio, sirve cualquiera.
+    document.addEventListener('pointerdown', (event) => {
+      if (els.micBtn.contains(event.target)) return;
+      if (state.active && state.ctx && state.ctx.state !== 'running' && state.ctx.state !== 'closed') {
+        state.ctx.resume().catch(() => {});
+      }
     });
   }
 
