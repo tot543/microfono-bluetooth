@@ -30,6 +30,8 @@
     toneLabel: $('#toneLabel'),
     lowLatencyToggle: $('#lowLatencyToggle'),
     lowLatencySub: $('#lowLatencySub'),
+    micSelect: $('#micSelect'),
+    micSub: $('#micSub'),
     routeSelect: $('#routeSelect'),
     routeSub: $('#routeSub'),
     diag: $('#diag'),
@@ -59,7 +61,7 @@
   const MEASURE_WINDOW_S = 0.85;  // escucha tras el barrido: cubre retardo + cola
   const MEASURE_AIR_M = 0.3;      // distancia típica iPhone-parlante; se descuenta del total
 
-  const settings = { gainDb: 4, echoCancellation: true, antiEcho: true, singing: false, lowLatency: false, outputRoute: 'direct' };
+  const settings = { gainDb: 4, echoCancellation: true, antiEcho: true, singing: false, lowLatency: false, outputRoute: 'direct', micSource: 'phone' };
   const progress = { speaker: false, mic: false, installed: false };
   let installHelpOpen = false;
 
@@ -226,6 +228,7 @@
     els.micBtn.setAttribute('aria-label', phase === 'active' ? 'Apagar micrófono' : 'Encender micrófono');
     els.toneBtn.disabled = phase !== 'idle' || state.toning;
     updateMeasureUI();
+    updateMicUI();
 
     if (phase === 'active') {
       els.statusText.textContent = 'En vivo';
@@ -296,6 +299,15 @@
     els.lowLatencySub.textContent = settings.lowLatency
       ? 'Experimental: quita el limitador y pide el mínimo retardo posible.'
       : 'Normal: el limitador evita saturación (añade ~6 ms).';
+  }
+
+  function updateMicUI() {
+    if (!els.micSelect || !els.micSub) return;
+    els.micSelect.value = settings.micSource;
+    const track = state.stream && state.stream.getAudioTracks()[0];
+    els.micSub.textContent = track && track.label
+      ? `En uso: ${track.label}`
+      : 'Usa el del iPhone aunque el parlante tenga micrófono propio.';
   }
 
   function updateRouteUI() {
@@ -779,6 +791,29 @@
     }
   }
 
+  // Muchos parlantes Bluetooth traen micrófono de manos libres e iOS lo prefiere:
+  // la voz llegaría desde el parlante, lejos y muy baja. Se pide el del iPhone.
+  const PHONE_MIC = /iphone|ipad|ipod/i;
+  async function preferPhoneMic(stream, constraints) {
+    const track = stream.getAudioTracks()[0];
+    if (settings.micSource !== 'phone' || !track || PHONE_MIC.test(track.label)) return stream;
+    let target = null;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      target = list.find((d) => d.kind === 'audioinput' && d.deviceId && PHONE_MIC.test(d.label));
+    } catch (_) { /* nada */ }
+    if (!target) return stream;
+    stream.getTracks().forEach((t) => t.stop());
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { ...constraints, deviceId: { exact: target.deviceId } },
+        video: false,
+      });
+    } catch (_) {
+      return navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
+    }
+  }
+
   async function start() {
     if (state.active || state.starting) return;
     hideAlert();
@@ -837,6 +872,7 @@
           throw err;
         }
       }
+      if (token === state.token) stream = await preferPhoneMic(stream, audioConstraints);
 
       if (token !== state.token) {
         stream.getTracks().forEach((track) => track.stop());
@@ -1286,6 +1322,15 @@
       });
     }
 
+    if (els.micSelect) {
+      els.micSelect.addEventListener('change', async () => {
+        settings.micSource = els.micSelect.value === 'auto' ? 'auto' : 'phone';
+        safeWrite(SETTINGS_KEY, settings);
+        updateMicUI();
+        if (state.active || state.starting) await restart();
+      });
+    }
+
     if (els.routeSelect) {
       els.routeSelect.addEventListener('change', async () => {
         settings.outputRoute = els.routeSelect.value === 'media' ? 'media' : 'direct';
@@ -1393,6 +1438,8 @@
     if (savedSettings.outputRoute === 'direct' || savedSettings.outputRoute === 'media') {
       settings.outputRoute = savedSettings.outputRoute;
     }
+
+    if (savedSettings.micSource === 'auto') settings.micSource = 'auto';
 
     loadProgress();
     updateGainUI();
