@@ -22,6 +22,8 @@
     gainVal: $('#gainVal'),
     echoToggle: $('#echoToggle'),
     echoSub: $('#echoSub'),
+    antiEchoToggle: $('#antiEchoToggle'),
+    antiEchoSub: $('#antiEchoSub'),
     toneBtn: $('#toneBtn'),
     toneLabel: $('#toneLabel'),
     lowLatencyToggle: $('#lowLatencyToggle'),
@@ -55,7 +57,7 @@
   const MEASURE_WINDOW_S = 0.85;  // escucha tras el barrido: cubre retardo + cola
   const MEASURE_AIR_M = 0.3;      // distancia típica iPhone-parlante; se descuenta del total
 
-  const settings = { gainDb: 4, echoCancellation: true, lowLatency: false, outputRoute: 'direct' };
+  const settings = { gainDb: 4, echoCancellation: true, antiEcho: true, lowLatency: false, outputRoute: 'direct' };
   const progress = { speaker: false, mic: false, installed: false };
   let installHelpOpen = false;
 
@@ -69,6 +71,7 @@
     source: null,
     highpass: null,
     compressor: null,
+    antiEcho: null,
     gainNode: null,
     analyser: null,
     streamDest: null,
@@ -242,7 +245,9 @@
     els.gain.style.setProperty('--fill', `${Math.min(100, Math.max(0, pct))}%`);
     if (state.gainNode && state.ctx && !state.measuring) {
       try {
-        state.gainNode.gain.setTargetAtTime(dbToLin(db), state.ctx.currentTime, 0.03);
+        // Con el anti-eco, el volumen se aplica dentro del módulo: así sabe lo que sale.
+        const param = state.antiEcho ? state.antiEcho.parameters.get('gain') : state.gainNode.gain;
+        param.setTargetAtTime(dbToLin(db), state.ctx.currentTime, 0.03);
       } catch (_) { /* contexto cerrado */ }
     }
   }
@@ -252,6 +257,14 @@
     els.echoSub.textContent = settings.echoCancellation
       ? 'Mantiene el sonido en el parlante y reduce acoples.'
       : 'Voz más natural, pero en iPhone puede salir por el auricular interno.';
+  }
+
+  function updateAntiEchoUI() {
+    if (!els.antiEchoToggle || !els.antiEchoSub) return;
+    els.antiEchoToggle.setAttribute('aria-checked', String(settings.antiEcho));
+    els.antiEchoSub.textContent = settings.antiEcho
+      ? 'Reconoce lo que sale por el parlante y evita que vuelva a entrar.'
+      : 'Desactivado: el sonido del parlante puede volver en bucle.';
   }
 
   function updateLowLatencyUI() {
@@ -301,6 +314,10 @@
     lines.push(`Estado: ${phase}`);
     const route = settings.outputRoute === 'media' ? 'Multimedia (<audio>)' : 'Directa (Web Audio)';
     lines.push(`Ruta: ${route} · Baja latencia: ${settings.lowLatency ? 'sí' : 'no'}`);
+
+    if (state.active) {
+      lines.push(`Anti-eco del parlante: ${state.antiEcho ? 'activo' : (settings.antiEcho ? 'no disponible en este navegador' : 'desactivado')}`);
+    }
 
     const session = getSession();
     if (session) {
@@ -529,6 +546,7 @@
 
       // Silencia la voz en vivo durante la prueba: el barrido no debe
       // reenviarse al parlante ni mezclarse con el que vuelve.
+      if (state.antiEcho) state.antiEcho.port.postMessage({ type: 'freeze', value: true });
       if (state.gainNode) {
         try {
           const now = ctx.currentTime;
@@ -647,8 +665,12 @@
         try {
           const now = ctx.currentTime;
           state.gainNode.gain.cancelScheduledValues(now);
-          state.gainNode.gain.setTargetAtTime(dbToLin(settings.gainDb), now, 0.02);
+          state.gainNode.gain.setTargetAtTime(state.antiEcho ? 1 : dbToLin(settings.gainDb), now, 0.02);
         } catch (_) { /* nada */ }
+        if (state.antiEcho) {
+          updateGainUI();
+          state.antiEcho.port.postMessage({ type: 'freeze', value: false });
+        }
       }
       renderMeasureResult();
       updateMeasureUI();
@@ -679,7 +701,7 @@
       try { els.player.srcObject = null; } catch (_) { /* nada */ }
     }
 
-    ['source', 'highpass', 'compressor', 'gainNode', 'analyser', 'streamDest', 'silentGain'].forEach((key) => {
+    ['source', 'highpass', 'antiEcho', 'compressor', 'gainNode', 'analyser', 'streamDest', 'silentGain'].forEach((key) => {
       if (state[key]) {
         try { state[key].disconnect(); } catch (_) { /* nada */ }
         state[key] = null;
@@ -812,7 +834,35 @@
         return;
       }
 
-      // Cadena: micrófono → filtro de graves → [limitador] → refuerzo → salida
+      // El anti-eco necesita AudioWorklet; si falta o falla, se usa la cadena clásica.
+      let antiEcho = null;
+      if (settings.antiEcho && ctx.audioWorklet && typeof window.AudioWorkletNode === 'function') {
+        try {
+          await ctx.audioWorklet.addModule('./js/antifeedback-worklet.js');
+          if (token !== state.token) return;
+          antiEcho = new AudioWorkletNode(ctx, 'anti-feedback', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+            channelCount: 1,
+            channelCountMode: 'explicit',
+          });
+          antiEcho.parameters.get('gain').value = dbToLin(settings.gainDb);
+          antiEcho.port.onmessage = (event) => {
+            const msg = event.data || {};
+            const now = performance.now();
+            if (msg.type === 'howl' && state.active && now - state.lastFeedbackAt > 9000) {
+              state.lastFeedbackAt = now;
+              showAlert('Acople detectado: bajé el volumen un momento. Aleja el iPhone del parlante o baja su volumen.', 'warn', 4500);
+            }
+          };
+        } catch (_) {
+          antiEcho = null;
+        }
+        if (token !== state.token) return;
+      }
+
+      // Cadena: micrófono → filtro de graves → [anti-eco | limitador] → refuerzo → salida
       // El medidor va en una rama paralela para no formar parte de la ruta de audio.
       const source = ctx.createMediaStreamSource(stream);
 
@@ -822,7 +872,7 @@
       highpass.Q.value = 0.707;
 
       const gainNode = ctx.createGain();
-      gainNode.gain.value = dbToLin(settings.gainDb);
+      gainNode.gain.value = antiEcho ? 1 : dbToLin(settings.gainDb);
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -832,7 +882,11 @@
       let tail = highpass;
       let compressor = null;
 
-      if (!wantsLowLatency) {
+      if (antiEcho) {
+        // Incluye volumen y limitador propios, sin retardo añadido.
+        highpass.connect(antiEcho);
+        tail = antiEcho;
+      } else if (!wantsLowLatency) {
         // El compresor añade ~6 ms de look-ahead; en modo baja latencia se omite.
         compressor = ctx.createDynamicsCompressor();
         compressor.threshold.value = -10;
@@ -864,6 +918,7 @@
 
       state.source = source;
       state.highpass = highpass;
+      state.antiEcho = antiEcho;
       state.compressor = compressor;
       state.gainNode = gainNode;
       state.analyser = analyser;
@@ -1110,6 +1165,19 @@
       }
     });
 
+    if (els.antiEchoToggle) {
+      els.antiEchoToggle.addEventListener('click', async () => {
+        settings.antiEcho = !settings.antiEcho;
+        safeWrite(SETTINGS_KEY, settings);
+        updateAntiEchoUI();
+        if (state.active || state.starting) {
+          await restart();
+        } else {
+          updateDiag();
+        }
+      });
+    }
+
     if (els.lowLatencyToggle) {
       els.lowLatencyToggle.addEventListener('click', async () => {
         settings.lowLatency = !settings.lowLatency;
@@ -1208,6 +1276,9 @@
     if (typeof savedSettings.echoCancellation === 'boolean') {
       settings.echoCancellation = savedSettings.echoCancellation;
     }
+    if (typeof savedSettings.antiEcho === 'boolean') {
+      settings.antiEcho = savedSettings.antiEcho;
+    }
     if (typeof savedSettings.lowLatency === 'boolean') {
       settings.lowLatency = savedSettings.lowLatency;
     }
@@ -1218,6 +1289,7 @@
     loadProgress();
     updateGainUI();
     updateEchoUI();
+    updateAntiEchoUI();
     updateLowLatencyUI();
     updateRouteUI();
     setPhase('idle');
