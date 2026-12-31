@@ -19,7 +19,7 @@ Es una web app (PWA) instalable: captura el micrófono del iPhone y reproduce tu
 Micrófono del iPhone
    → filtro de graves (90 Hz)
    → anti-eco del parlante   (con volumen y limitador propios; si se desactiva: compresor, salvo en «Baja latencia»)
-   → volumen del micrófono (−12 a +12 dB)
+   → volumen del micrófono (−12 a +24 dB)
    → salida: Web Audio directo  o  <audio> (ruta multimedia)
 ```
 
@@ -32,7 +32,7 @@ El medidor de nivel va en una rama paralela: no forma parte de la ruta de audio.
 - **Reconexión:** al volver de otra app o tras una llamada, intenta recuperar el micrófono; si iOS exige un toque, lo avisa.
 - **Cancelación de eco:** al activarla, iOS usa su ruta de voz (el sonido suele salir por el altavoz/Bluetooth) y reduce acoples; al desactivarla el audio es más natural, pero en iPhone puede salir por el auricular interno. Si tu voz no suena por el parlante, prueba a cambiar esta opción.
 - **Baja latencia (experimental):** quita el `DynamicsCompressorNode` de la ruta (el compresor añade ~6 ms de look-ahead), pide `latency: { ideal: 0 }` a la captura si el navegador lo admite y deja el analizador en paralelo. Es lo único que la app puede recortar de verdad; el retardo del Bluetooth no cambia.
-- **Volumen del micrófono (−12 a +12 dB):** es un control digital de la app; iOS no da a las webs un volumen de entrada del micrófono (el modo «Aislamiento de voz» es solo para llamadas y FaceTime). Atenuar reduce lo que sale por el parlante —y con ello la copia retardada y el riesgo de acople—, pero no cambia el retardo; si después subes el volumen del parlante para compensar, el eco vuelve a oírse igual.
+- **Volumen del micrófono (−12 a +24 dB):** es un control digital de la app; iOS no da a las webs un volumen de entrada del micrófono (el modo «Aislamiento de voz» es solo para llamadas y FaceTime). Atenuar reduce lo que sale por el parlante —y con ello la copia retardada y el riesgo de acople—, pero no cambia el retardo; si después subes el volumen del parlante para compensar, el eco vuelve a oírse igual.
 - **Ruta de salida:** «Directa» usa `AudioContext.destination` (la más rápida). «Multimedia» pasa el audio por un `<audio>` con `MediaStream` (truco probado en Android para que el sonido se quede en la ruta A2DP del parlante). Puede añadir retardo; pruébala solo si la directa no suena por el parlante.
 - **Diagnóstico y latencia:** muestra lo que el navegador informa de verdad (etiqueta y ajustes reales de la pista, dispositivos de audio que ve, `baseLatency`, `outputLatency`, sesión de audio iOS). No suma cifras ni inventa el retardo total.
 - **Medir retardo real (eco):** con el micrófono encendido, la app silencia la voz unos segundos y reproduce 5 barridos cortos (40 ms, 800–3800 Hz). Un `AudioWorklet` graba lo que vuelve por el micrófono con su número de fotograma del contexto de audio, y la app busca el eco por correlación cruzada. Descuenta el tiempo de vuelo del aire (30 cm ≈ 0,9 ms) y muestra la mediana y la dispersión. Ese valor sí incluye el tramo Bluetooth (y, en la ruta Multimedia, el búfer del `<audio>`), así que sirve para comparar ajustes. Si la cancelación de eco de iOS suprime el barrido, la app lo indica y sugiere desactivarla para medir.
@@ -93,7 +93,7 @@ node tools/serve.mjs
 powershell -ExecutionPolicy Bypass -File tools/make-icons.ps1
 ```
 
-Para publicar cambios: sube el commit a `main`; GitHub Pages se actualiza solo. Si cambias archivos cacheados, sube la versión de `CACHE` en `sw.js` (ahora `microfono-bt-v8`) y añade los archivos nuevos a `ASSETS` para que los iPhone descarguen la nueva versión.
+Para publicar cambios: sube el commit a `main`; GitHub Pages se actualiza solo. Si cambias archivos cacheados, sube la versión de `CACHE` en `sw.js` (ahora `microfono-bt-v9`) y añade los archivos nuevos a `ASSETS` para que los iPhone descarguen la nueva versión.
 
 ## Privacidad
 
